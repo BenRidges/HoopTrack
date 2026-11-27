@@ -112,10 +112,11 @@ final class ShotReplayTests: XCTestCase {
     // MARK: Weak hoops, turns and picks
 
     func test_hoopCandidates_carryTheirConfidence_olderLogsCountAsSure() {
+        let unrated = DetectionLogEntry(timestampSec: 0, ballConfidence: nil, ballBox: nil,
+                                        rimConfidence: nil, rimBox: rim, state: "idle")
+        XCTAssertEqual(ShotReplay.hoopCandidates(in: unrated).map(\.confidence), [1])
         var entry = DetectionLogEntry(timestampSec: 0, ballConfidence: nil, ballBox: nil,
-                                      rimConfidence: nil, rimBox: rim, state: "idle")
-        XCTAssertEqual(ShotReplay.hoopCandidates(in: entry).map(\.confidence), [1])
-        entry.rimConfidence = 0.7
+                                      rimConfidence: 0.7, rimBox: rim, state: "idle")
         XCTAssertEqual(ShotReplay.hoopCandidates(in: entry).map(\.confidence), [0.7])
         entry.baskets = [rim + [0.8], [0.1, 0.6, 0.05, 0.05, 0.3], [0.2, 0.2, 0.05, 0.05]]
         XCTAssertEqual(ShotReplay.hoopCandidates(in: entry).map(\.confidence), [0.8, 0.3, 1])

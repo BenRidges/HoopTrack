@@ -198,7 +198,9 @@ final class CVPipelineStopTests: XCTestCase {
         let (pipeline, frames) = pipeline(ScriptedDetector(balls: [:], hoop: rim), delegate: delegate)
         for n in 0...5 { frames.send(frame(n)) }
         await settle()
-        XCTAssertEqual(delegate.hoopStates.last, .tracking(hoopRect: rim))
+        let found = delegate.hoopStates.last
+        XCTAssertTrue(found?.isTracking == true)
+        XCTAssertGreaterThan(HoopRectSmoother.overlap(found?.hoopRect ?? .zero, rim), 0.999)
 
         let chosen = CGRect(x: 0.1, y: 0.65, width: 0.04, height: 0.04)
         pipeline.preferHoop(chosen)
