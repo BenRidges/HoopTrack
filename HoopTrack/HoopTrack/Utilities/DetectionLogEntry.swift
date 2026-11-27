@@ -55,6 +55,13 @@ nonisolated struct DetectionLogEntry: Codable, Sendable, Equatable {
     /// readers; logs from before this field have only those.
     var baskets: [[Double]]? = nil
 
+    /// Before this frame the picture turned the other way up (the phone was
+    /// turned round): the pipeline started the hoop search again.
+    var reoriented: Bool? = nil
+
+    /// Before this frame the player tapped this hoop [x, y, w, h] to track.
+    var hoopPick: [Double]? = nil
+
     enum CodingKeys: String, CodingKey {
         case timestampSec    = "t"
         case ballConfidence  = "ci"
@@ -70,6 +77,8 @@ nonisolated struct DetectionLogEntry: Codable, Sendable, Equatable {
         case checkedEvent    = "cv"
         case checkedConfidence = "cc"
         case baskets         = "rs"
+        case reoriented      = "ro"
+        case hoopPick        = "hp"
     }
 
     /// Encode as a single-line JSON terminated with `\n`. Safe to append

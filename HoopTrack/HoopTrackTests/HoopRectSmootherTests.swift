@@ -128,4 +128,118 @@ final class HoopRectSmootherTests: XCTestCase {
         let moved = CGRect(x: 0.2, y: 0.5, width: 0.07, height: 0.06)
         XCTAssertEqual(smoother.choose(from: [moved]), moved)
     }
+
+    // MARK: - observe: weak boxes, settling, the player's pick
+
+    private typealias Candidate = HoopRectSmoother.Candidate
+    private let near = CGRect(x: 0.45, y: 0.55, width: 0.06, height: 0.05)
+    private let far = CGRect(x: 0.10, y: 0.72, width: 0.03, height: 0.025)
+
+    /// Feeds `frames` frames 1/30 s apart from `start`; returns the time after.
+    @discardableResult
+    private func feed(_ smoother: inout HoopRectSmoother, _ candidates: [Candidate],
+                      frames: Int, from start: Double = 0) -> Double {
+        var t = start
+        for _ in 0..<frames {
+            smoother.observe(candidates, at: t)
+            t += 1.0 / 30
+        }
+        return t
+    }
+
+    func test_observe_strongBox_countsOnTheFirstFrame() {
+        var smoother = HoopRectSmoother()
+        smoother.observe([Candidate(rect: near, confidence: 0.8)], at: 0)
+        XCTAssertEqual(smoother.state, .tracking)
+        XCTAssertEqual(smoother.smoothedRect, near)
+    }
+
+    func test_observe_weakBox_countsOnceItHoldsItsPlace() {
+        var smoother = HoopRectSmoother()
+        let weak = [Candidate(rect: near, confidence: 0.35)]
+        // Under hoopSettleSec (0.4 s): not yet.
+        let t = feed(&smoother, weak, frames: 9)
+        XCTAssertEqual(smoother.state, .looking)
+        feed(&smoother, weak, frames: 6, from: t)
+        XCTAssertEqual(smoother.state, .tracking)
+        XCTAssertEqual(smoother.smoothedRect, near)
+    }
+
+    func test_observe_weakBoxThatMoves_neverCounts() {
+        var smoother = HoopRectSmoother()
+        for i in 0..<45 {
+            // A different place every frame (a flicker on a wall, a person),
+            // coming back to one only after half a second.
+            let rect = CGRect(x: 0.02 + 0.06 * Double(i % 15), y: 0.3, width: 0.05, height: 0.05)
+            smoother.observe([Candidate(rect: rect, confidence: 0.4)], at: Double(i) / 30)
+        }
+        XCTAssertEqual(smoother.state, .looking)
+    }
+
+    func test_observe_belowTheCandidateFloor_isIgnored() {
+        var smoother = HoopRectSmoother()
+        feed(&smoother, [Candidate(rect: near, confidence: 0.2)], frames: 60)
+        XCTAssertEqual(smoother.state, .looking)
+    }
+
+    func test_observe_weakBox_keepsTheTrackedHoop() {
+        var smoother = HoopRectSmoother()
+        smoother.observe([Candidate(rect: near, confidence: 0.8)], at: 0)
+        // The near rim drops to 0.3 for two seconds: still the hoop.
+        feed(&smoother, [Candidate(rect: near, confidence: 0.3)], frames: 60, from: 1.0 / 30)
+        XCTAssertEqual(smoother.state, .tracking)
+    }
+
+    func test_observe_takesTheBiggestHoop_andListsTheOthers() {
+        var smoother = HoopRectSmoother()
+        smoother.observe([Candidate(rect: far, confidence: 0.9), Candidate(rect: near, confidence: 0.6)], at: 0)
+        XCTAssertEqual(smoother.smoothedRect, near)
+        XCTAssertEqual(smoother.others, [far])
+    }
+
+    func test_observe_lostHoop_waitsForItsHomeBeforeTakingAnother() {
+        var smoother = HoopRectSmoother(homeSec: 3)
+        smoother.observe([Candidate(rect: near, confidence: 0.8)], at: 0)
+        // The near hoop goes (somebody stands in front of it); the far one
+        // stays in view.
+        var t = feed(&smoother, [Candidate(rect: far, confidence: 0.9)], frames: 60, from: 1.0 / 30)
+        XCTAssertEqual(smoother.state, .lost)
+        XCTAssertEqual(smoother.smoothedRect, near, "the far hoop isn't taken while the near one may be back")
+        // Back where it was: picked up again.
+        smoother.observe([Candidate(rect: near, confidence: 0.4), Candidate(rect: far, confidence: 0.9)], at: t)
+        XCTAssertEqual(smoother.state, .tracking)
+        XCTAssertEqual(smoother.smoothedRect, near)
+        // Gone for good (the phone moved): after homeSec the far hoop it is.
+        t = feed(&smoother, [Candidate(rect: far, confidence: 0.9)], frames: 150, from: t + 1.0 / 30)
+        XCTAssertEqual(smoother.state, .tracking)
+        XCTAssertEqual(smoother.smoothedRect, far)
+    }
+
+    func test_prefer_tracksThePlayersHoop_andNeverSwapsItAutomatically() {
+        var smoother = HoopRectSmoother(homeSec: 3)
+        smoother.observe([Candidate(rect: far, confidence: 0.9), Candidate(rect: near, confidence: 0.9)], at: 0)
+        XCTAssertEqual(smoother.smoothedRect, near)
+        smoother.prefer(far, at: 0.1)
+        XCTAssertEqual(smoother.state, .tracking)
+        XCTAssertEqual(smoother.smoothedRect, far)
+        XCTAssertEqual(smoother.preferredRect, far)
+        // The chosen hoop leaves the picture for a long time; the near one
+        // stays in view and is still not taken.
+        let t = feed(&smoother, [Candidate(rect: near, confidence: 0.9)], frames: 200, from: 0.2)
+        XCTAssertEqual(smoother.state, .lost)
+        XCTAssertEqual(smoother.smoothedRect, far)
+        smoother.observe([Candidate(rect: far, confidence: 0.3), Candidate(rect: near, confidence: 0.9)], at: t)
+        XCTAssertEqual(smoother.smoothedRect, far)
+        XCTAssertEqual(smoother.state, .tracking)
+    }
+
+    func test_reset_forgetsThePick() {
+        var smoother = HoopRectSmoother()
+        smoother.prefer(far, at: 0)
+        smoother.reset()
+        XCTAssertNil(smoother.preferredRect)
+        XCTAssertTrue(smoother.others.isEmpty)
+        smoother.observe([Candidate(rect: far, confidence: 0.9), Candidate(rect: near, confidence: 0.9)], at: 1)
+        XCTAssertEqual(smoother.smoothedRect, near)
+    }
 }

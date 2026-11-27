@@ -74,11 +74,17 @@ enum ReplayTrace {
                 frames.append(Frame(t: t, hoop: nil, hoopKind: -1, shotBall: nil, event: nil))
                 continue
             }
-            if let rim = smoother.choose(from: ShotReplay.hoops(in: entry)) {
-                smoother.update(basketRect: rim, timestamp: t)
-            } else {
-                smoother.updateNoDetection(timestamp: t)
+            switch ShotReplay.applyHoopEvents(of: entry, to: &smoother) {
+            case .reoriented:
+                tracker.reset()
+                if let call = check.flush(meter: meter) { add(call, at: index, t: t) }
+                meter.reset()
+            case .picked:
+                tracker.reset()
+            case nil:
+                break
             }
+            smoother.observe(ShotReplay.hoopCandidates(in: entry), at: t)
             let hoop = smoother.state == .looking ? nil : smoother.smoothedRect
 
             if useNet, let activity = entry.netActivity {

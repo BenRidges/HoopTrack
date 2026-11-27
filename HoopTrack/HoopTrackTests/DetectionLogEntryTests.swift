@@ -84,6 +84,8 @@ final class DetectionLogEntryTests: XCTestCase {
         entry.region = [0.3, 0.3, 0.35, 0.62]
         entry.event = "make"
         entry.eventConfidence = 0.95
+        entry.reoriented = true
+        entry.hoopPick = [0.1, 0.7, 0.03, 0.03]
         let decoded = try DetectionLogEntry.decode(jsonLine: try entry.jsonLine())
         XCTAssertEqual(decoded, entry)
     }

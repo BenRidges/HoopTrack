@@ -53,11 +53,18 @@ struct TraceReplay: Sendable {
 
         for entry in entries.sorted(by: { $0.timestampSec < $1.timestampSec }) {
             let t = entry.timestampSec
-            if let rim = smoother.choose(from: ShotReplay.hoops(in: entry)) {
-                smoother.update(basketRect: rim, timestamp: t)
-            } else {
-                smoother.updateNoDetection(timestamp: t)
+            switch ShotReplay.applyHoopEvents(of: entry, to: &smoother) {
+            case .reoriented:
+                tracker.reset()
+                let r = check.netResponds
+                if let call = check.flush(meter: meter) { add(call, at: t, responds: r) }
+                meter.reset()
+            case .picked:
+                tracker.reset()
+            case nil:
+                break
             }
+            smoother.observe(ShotReplay.hoopCandidates(in: entry), at: t)
             let hoop = smoother.state == .looking ? nil : smoother.smoothedRect
             if useNet, let activity = entry.netActivity {
                 meter.record(activity, at: t)

@@ -73,6 +73,12 @@ final class CameraService: NSObject, ObservableObject {
         }
     }
 
+    /// Turns the frames the pipeline gets, without rebuilding the session:
+    /// the live screen turned the other way round (LiveOrientation).
+    func setOrientation(_ orientation: CameraOrientation) {
+        applyVideoOutputRotation(orientation: orientation)
+    }
+
     /// Rotation setters on AVCaptureConnection are declared @MainActor in the SDK.
     /// Called after buildSession completes on sessionQueue so the connection exists.
     private func applyVideoOutputRotation(orientation: CameraOrientation) {

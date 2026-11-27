@@ -410,7 +410,8 @@ struct DetectorModel {
         if noise.secondBasket, let hoop = secondHoop, let truth = camera.hoopBox(centre: hoop, withNet: true),
            truth.coveredFraction(by: .unit) > 0.8, !rng.chance(0.1) {
             let confidence = rng.gaussian(noise.secondBasketConfidence, 0.1)
-            if Float(confidence) >= HoopTrack.CV.hoopConfidence {
+            // CoreMLBallDetector keeps hoop boxes down to the model's floor.
+            if Float(confidence) >= HoopTrack.CV.hoopCandidateConfidence {
                 let j = noise.hoopJitter * 1.5
                 baskets.append(Detection(box: Box(centreX: truth.midX + rng.gaussian(0, j) * truth.width,
                                                   centreY: truth.midY + rng.gaussian(0, j) * truth.height,
@@ -420,9 +421,9 @@ struct DetectorModel {
         }
         _ = region
         for k in baskets.indices {
-            baskets[k].confidence = Double(max(Float(baskets[k].confidence), HoopTrack.CV.hoopConfidence))
+            baskets[k].confidence = Double(max(Float(baskets[k].confidence), HoopTrack.CV.hoopCandidateConfidence))
         }
         baskets.sort { $0.confidence > $1.confidence }
-        return Array(baskets.prefix(3))
+        return Array(baskets.prefix(HoopTrack.CV.maxHoopCandidates))
     }
 }

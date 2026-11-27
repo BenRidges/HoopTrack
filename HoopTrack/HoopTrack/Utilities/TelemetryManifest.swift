@@ -114,7 +114,15 @@ nonisolated struct TelemetryManifest: Codable, Sendable, Equatable {
         } else if let ball = entry.ballBox, let box = topLeft(ball) {
             out.append(Detection(label: "ball", box: box, confidence: entry.ballConfidence ?? 0))
         }
-        if let rim = entry.rimBox, let box = topLeft(rim) {
+        // Every hoop box, weak ones included (from 0.25): each carries its
+        // confidence, so the dataset builder chooses its own bar.
+        if let baskets = entry.baskets {
+            for basket in baskets where basket.count >= 5 {
+                if let box = topLeft(Array(basket.prefix(4))) {
+                    out.append(Detection(label: "basket", box: box, confidence: basket[4]))
+                }
+            }
+        } else if let rim = entry.rimBox, let box = topLeft(rim) {
             out.append(Detection(label: "basket", box: box, confidence: entry.rimConfidence ?? 0))
         }
         return out

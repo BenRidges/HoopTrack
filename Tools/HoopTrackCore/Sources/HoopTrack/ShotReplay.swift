@@ -55,12 +55,19 @@ nonisolated enum ShotReplay {
                 meter.reset()
             }
             if pause.inside { continue }
-            // CourtCalibrationService.updateBaskets, from the same candidates.
-            if let rim = smoother.choose(from: hoops(in: entry)) {
-                smoother.update(basketRect: rim, timestamp: t)
-            } else {
-                smoother.updateNoDetection(timestamp: t)
+            switch applyHoopEvents(of: entry, to: &smoother) {
+            case .reoriented:
+                // CVPipeline.reorient(): as a pause starting, plus a new hoop search.
+                tracker.reset()
+                if let call = check.flush(meter: meter) { add(call) }
+                meter.reset()
+            case .picked:
+                tracker.reset()
+            case nil:
+                break
             }
+            // CourtCalibrationService.updateBaskets, from the same candidates.
+            smoother.observe(hoopCandidates(in: entry), at: t)
             let hoop = smoother.state == .looking ? nil : smoother.smoothedRect
 
             // The app clears its meter on any frame without a net sample.
@@ -123,8 +130,43 @@ nonisolated enum ShotReplay {
     /// every basket the detector returned (`baskets`), most confident first.
     /// Older logs kept only the top one (`rimBox`).
     static func hoops(in entry: DetectionLogEntry) -> [CGRect] {
-        entry.baskets?.compactMap { rect(Array($0.prefix(4))) }
-            ?? entry.rimBox.flatMap(rect).map { [$0] } ?? []
+        hoopCandidates(in: entry).map(\.rect)
+    }
+
+    /// The same, with the detector's confidence, which decides whether a box
+    /// counts at once (HoopRectSmoother). Logs from before weak hoop boxes
+    /// were kept only have boxes over the old 0.45 bar; one without a
+    /// confidence is taken as sure.
+    static func hoopCandidates(in entry: DetectionLogEntry) -> [HoopRectSmoother.Candidate] {
+        if let baskets = entry.baskets {
+            return baskets.compactMap { values in
+                rect(Array(values.prefix(4))).map { .init(rect: $0, confidence: values.count > 4 ? values[4] : 1) }
+            }
+        }
+        return entry.rimBox.flatMap(rect).map { [.init(rect: $0, confidence: entry.rimConfidence ?? 1)] } ?? []
+    }
+
+    /// What CVPipeline did between the previous logged frame and this one.
+    enum HoopEvent {
+        /// The picture turned: the hoop search starts again (the caller
+        /// resets its tracker and settles a call waiting for the net).
+        case reoriented
+        /// The player tapped a hoop (the caller resets its tracker).
+        case picked
+    }
+
+    /// Applies a logged turn or hoop pick to `smoother` as the app did.
+    static func applyHoopEvents(of entry: DetectionLogEntry, to smoother: inout HoopRectSmoother) -> HoopEvent? {
+        var event: HoopEvent?
+        if entry.reoriented == true {
+            smoother.reset()
+            event = .reoriented
+        }
+        if let pick = entry.hoopPick.flatMap(rect) {
+            smoother.prefer(pick, at: entry.timestampSec)
+            if event == nil { event = .picked }
+        }
+        return event
     }
 
     /// The ball candidates the tracker was given on this frame (older logs:

@@ -65,7 +65,8 @@ nonisolated final class CoreMLBallDetector: BallDetectorProtocol {
                                           confidence: observation.confidence,
                                           frameTimestamp: timestamp)
             if isHoop(label) {
-                guard observation.confidence >= HoopTrack.CV.hoopConfidence else { continue }
+                // Weak boxes too: HoopRectSmoother decides which count.
+                guard observation.confidence >= HoopTrack.CV.hoopCandidateConfidence else { continue }
                 hoops.append(detection)
             } else if ballLabels.contains(where: { label.contains($0) }) {
                 guard observation.confidence >= HoopTrack.CV.ballConfidence else { continue }
@@ -75,7 +76,7 @@ nonisolated final class CoreMLBallDetector: BallDetectorProtocol {
 
         balls.sort { $0.confidence > $1.confidence }
         hoops.sort { $0.confidence > $1.confidence }
-        return SceneDetection(balls: Array(balls.prefix(4)), baskets: Array(hoops.prefix(3)),
+        return SceneDetection(balls: Array(balls.prefix(4)), baskets: Array(hoops.prefix(HoopTrack.CV.maxHoopCandidates)),
                               frameTimestamp: timestamp)
     }
 

@@ -212,11 +212,19 @@ private struct LiveSessionContent: View {
     private var camera: some View {
         if cameraAuthorized {
             CameraPreviewView(captureSession: cameraService.captureSession,
-                              orientation: .landscape,
+                              orientation: viewModel.cameraOrientation,
                               isSessionRunning: cameraService.isSessionRunning)
                 .ignoresSafeArea()
             HoopBracket(rect: viewModel.hoopRect, isTracking: viewModel.hoopStatus == .tracking)
                 .ignoresSafeArea()
+            if showsOtherHoops {
+                OtherHoopTargets(rects: viewModel.otherHoops,
+                                 labelled: viewModel.attempts == 0 || viewModel.hoopStatus != .tracking) { rect in
+                    viewModel.chooseHoop(rect)
+                    revealControls()
+                }
+                .ignoresSafeArea()
+            }
             if showDetectionBoxes {
                 BallBoxOverlay(box: viewModel.ballBox).ignoresSafeArea()
             }
@@ -229,6 +237,15 @@ private struct LiveSessionContent: View {
     }
 
     private var cameraAuthorized: Bool { cameraService.permissionStatus == .authorized }
+
+    /// The other hoops in view can be tapped to track one instead: always
+    /// before the first shot or while the hoop's not held, and with the
+    /// controls once shooting (the picture stays clear otherwise).
+    private var showsOtherHoops: Bool {
+        guard !viewModel.otherHoops.isEmpty, viewModel.phase == .live, !viewModel.isPaused,
+              !viewModel.skippedHoopSearch, viewModel.hoopStatus != .manual else { return false }
+        return viewModel.attempts == 0 || viewModel.hoopStatus != .tracking || controlsRevealed || voiceOver
+    }
 
     // MARK: - What the HUD shows
 

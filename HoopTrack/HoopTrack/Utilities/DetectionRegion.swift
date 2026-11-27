@@ -61,6 +61,22 @@ nonisolated enum DetectionRegion {
                       width: side / frameWidth, height: side / frameHeight)
     }
 
+    /// Where to look on `frame` while no hoop is held: the full frame on even
+    /// frames, and on odd ones the next of three squares as tall as the
+    /// frame can fit (half its width, overlapping by half a square, centred
+    /// vertically). A square goes into the model unscaled-to-fit, so a rim
+    /// gets twice the pixels of the letterboxed full frame; any rim less than
+    /// a quarter of the frame wide lies whole in one of them. Nil = full frame.
+    static func searchTile(frame: Int, frameWidth: Double, frameHeight: Double) -> CGRect? {
+        guard frame % 2 == 1, frameWidth > 0, frameHeight > 0 else { return nil }
+        let side = min(frameHeight, frameWidth / 2)
+        let tile = (frame / 2) % 3
+        let originX = Double(tile) * (frameWidth - side) / 2
+        let originY = (frameHeight - side) / 2
+        return CGRect(x: originX / frameWidth, y: originY / frameHeight,
+                      width: side / frameWidth, height: side / frameHeight)
+    }
+
     /// Maps a box Vision returned for `region` back to full-frame coordinates.
     static func toFullFrame(_ rect: CGRect, from region: CGRect) -> CGRect {
         CGRect(x: region.minX + rect.minX * region.width,

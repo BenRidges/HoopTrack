@@ -37,6 +37,9 @@ nonisolated final class CourtCalibrationService {
         self.smoother = smoother
     }
 
+    /// Other hoops in view, for the player to pick from.
+    var otherHoops: [CGRect] { smoother.others }
+
     func reset() {
         smoother.reset()
         state = .looking
@@ -44,13 +47,18 @@ nonisolated final class CourtCalibrationService {
 
     /// Called once per frame with that frame's hoop detections (may be empty).
     func updateBaskets(_ baskets: [BallDetection], timestamp: CMTime) {
-        let ts = CMTimeGetSeconds(timestamp)
-        if let rect = smoother.choose(from: baskets.map(\.boundingBox)) {
-            smoother.update(basketRect: rect, timestamp: ts)
-        } else {
-            smoother.updateNoDetection(timestamp: ts)
-        }
+        smoother.observe(baskets.map { .init(rect: $0.boundingBox, confidence: Double($0.confidence)) },
+                         at: CMTimeGetSeconds(timestamp))
+        refreshState()
+    }
 
+    /// The player tapped this hoop.
+    func prefer(_ rect: CGRect, timestamp: Double) {
+        smoother.prefer(rect, at: timestamp)
+        refreshState()
+    }
+
+    private func refreshState() {
         switch smoother.state {
         case .looking:  state = .looking
         case .tracking: state = .tracking(hoopRect: smoother.smoothedRect ?? .zero)

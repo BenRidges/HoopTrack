@@ -109,6 +109,70 @@ final class ShotReplayTests: XCTestCase {
         XCTAssertLessThan(calls[0].confidence, 0.9, "an unsure call, so it was still held when the log ended")
     }
 
+    // MARK: Weak hoops, turns and picks
+
+    func test_hoopCandidates_carryTheirConfidence_olderLogsCountAsSure() {
+        var entry = DetectionLogEntry(timestampSec: 0, ballConfidence: nil, ballBox: nil,
+                                      rimConfidence: nil, rimBox: rim, state: "idle")
+        XCTAssertEqual(ShotReplay.hoopCandidates(in: entry).map(\.confidence), [1])
+        entry.rimConfidence = 0.7
+        XCTAssertEqual(ShotReplay.hoopCandidates(in: entry).map(\.confidence), [0.7])
+        entry.baskets = [rim + [0.8], [0.1, 0.6, 0.05, 0.05, 0.3], [0.2, 0.2, 0.05, 0.05]]
+        XCTAssertEqual(ShotReplay.hoopCandidates(in: entry).map(\.confidence), [0.8, 0.3, 1])
+    }
+
+    func test_applyHoopEvents_turnRestartsTheSearch_pickPrefersTheHoop() {
+        let near = CGRect(x: rim[0], y: rim[1], width: rim[2], height: rim[3])
+        let far = CGRect(x: 0.1, y: 0.6, width: 0.04, height: 0.04)
+        var smoother = HoopRectSmoother()
+        smoother.observe([.init(rect: near, confidence: 0.9)], at: 0)
+        var entry = DetectionLogEntry(timestampSec: 1, ballConfidence: nil, ballBox: nil,
+                                      rimConfidence: nil, rimBox: nil, state: "idle")
+        XCTAssertNil(ShotReplay.applyHoopEvents(of: entry, to: &smoother))
+        XCTAssertEqual(smoother.state, .tracking)
+
+        entry.reoriented = true
+        XCTAssertEqual(ShotReplay.applyHoopEvents(of: entry, to: &smoother), .reoriented)
+        XCTAssertEqual(smoother.state, .looking)
+
+        entry.reoriented = nil
+        entry.hoopPick = [0.1, 0.6, 0.04, 0.04]
+        XCTAssertEqual(ShotReplay.applyHoopEvents(of: entry, to: &smoother), .picked)
+        XCTAssertEqual(smoother.preferredRect, far)
+        XCTAssertEqual(smoother.smoothedRect, far)
+    }
+
+    /// A make through `rim` with a bigger hoop (a decoy) in view the whole
+    /// time, so the smoother takes the decoy unless the player picks `rim`.
+    private func decoyLog(pickAt: Double?) -> [DetectionLogEntry] {
+        let decoy = [0.03, 0.50, 0.16, 0.13]
+        let idle = stride(from: 0.0, to: 0.5, by: 1.0 / 60).map {
+            DetectionLogEntry(timestampSec: $0, ballConfidence: nil, ballBox: nil,
+                              rimConfidence: nil, rimBox: nil, state: "idle")
+        }
+        return (idle + shotLog(start: 0.5)).map { entry in
+            var e = entry
+            e.baskets = [decoy + [0.9], rim + [0.9]]
+            if let pickAt, abs(e.timestampSec - pickAt) < 1e-6 { e.hoopPick = rim }
+            return e
+        }
+    }
+
+    func test_replay_followsThePlayersPick() {
+        XCTAssertNotEqual(ShotReplay.run(decoyLog(pickAt: nil)).map(\.result), [.make],
+                          "without a pick the bigger hoop is tracked")
+        XCTAssertEqual(ShotReplay.run(decoyLog(pickAt: 0.2)).map(\.result), [.make])
+    }
+
+    func test_replay_turnBeforeAShot_findsTheHoopAgain() {
+        let log = shotLog(start: 0.5).enumerated().map { i, entry in
+            var e = entry
+            if i == 0 { e.reoriented = true }
+            return e
+        }
+        XCTAssertEqual(ShotReplay.run(log).map(\.result), [.make])
+    }
+
     // MARK: Pauses (known from cv-replay --pause or shot-eval --pause)
 
     func test_replay_pause_dropsTheShotInTheAir_asTheAppDoes() {

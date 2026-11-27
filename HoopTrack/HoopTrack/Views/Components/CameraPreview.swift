@@ -102,6 +102,49 @@ struct HoopBracket: View {
     }
 }
 
+/// Dashed brackets on the hoops in view that aren't tracked. Tapping one
+/// tracks it instead: gyms often have more than one hoop in the picture, and
+/// the nearest isn't always the one being shot at.
+struct OtherHoopTargets: View {
+    let rects: [CGRect]
+    /// Says what a tap does under each bracket.
+    let labelled: Bool
+    let onChoose: (CGRect) -> Void
+
+    var body: some View {
+        GeometryReader { geo in
+            ForEach(Array(rects.enumerated()), id: \.offset) { _, rect in
+                let r = VideoGeometry.viewRect(for: rect, in: geo.size).insetBy(dx: -10, dy: -10)
+                // At least 44 pt to hit, however far away the hoop is.
+                let hit = CGSize(width: max(r.width, 44), height: max(r.height, 44))
+                Button { onChoose(rect) } label: {
+                    VStack(spacing: 4) {
+                        Rectangle()
+                            .strokeBorder(Color.white.opacity(0.7),
+                                          style: StrokeStyle(lineWidth: 2, dash: [5, 5]))
+                            .frame(width: r.width, height: r.height)
+                            .frame(width: hit.width, height: hit.height)
+                            .contentShape(Rectangle())
+                        if labelled {
+                            Text("Tap to use this hoop")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(.black.opacity(0.55), in: Capsule())
+                                .fixedSize()
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .position(x: r.midX, y: r.midY + (labelled ? 12 : 0))
+                .accessibilityLabel("Use this hoop")
+                .accessibilityHint("Tracks shots at this hoop instead of the one marked now.")
+            }
+        }
+    }
+}
+
 /// Debug aid: the detector's current ball box (Profile → Developer).
 struct BallBoxOverlay: View {
     let box: CGRect?

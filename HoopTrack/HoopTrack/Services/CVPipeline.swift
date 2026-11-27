@@ -42,6 +42,12 @@ nonisolated struct DetectedShot: Sendable {
     func pipelineBallMoved(_ box: CGRect?)
     func pipelineShotStarted()
     func pipelineShotResolved(_ shot: DetectedShot)
+    /// Hoops in view other than the one tracked, for the player to tap.
+    func pipelineOtherHoops(_ rects: [CGRect])
+}
+
+extension ShotPipelineDelegate {
+    func pipelineOtherHoops(_ rects: [CGRect]) {}
 }
 
 /// What a session does with its pipeline once it's running (CVPipeline;
@@ -53,6 +59,16 @@ nonisolated protocol ShotPipelineControl: AnyObject, Sendable {
     /// hasn't been handed, oldest first; each call arrives exactly once,
     /// through the delegate or here.
     func stop() async -> [DetectedShot]
+    /// The picture turned upside down (the phone was turned round): starts
+    /// the hoop search again and drops a shot in the air.
+    func reorient()
+    /// The player tapped this hoop (Vision-normalised): track it from now on.
+    func preferHoop(_ rect: CGRect)
+}
+
+extension ShotPipelineControl {
+    nonisolated func reorient() {}
+    nonisolated func preferHoop(_ rect: CGRect) {}
 }
 
 // MARK: - CVPipeline
@@ -108,6 +124,16 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
     // CV-D — net movement as a second opinion on unsure calls
     nonisolated(unsafe) private var net = NetWatch()
     nonisolated(unsafe) private var netCheck = NetCheck<CourtPositionEstimator.Estimate?>()
+
+    // Hoop search and picks
+    /// Frames detected while no hoop is held, for DetectionRegion.searchTile.
+    nonisolated(unsafe) private var searchIndex = 0
+    nonisolated(unsafe) private var lastFrameTime: Double = 0
+    nonisolated(unsafe) private var lastOtherHoops: [CGRect] = []
+    nonisolated(unsafe) private var lastOtherHoopsPublish: Double = 0
+    /// What happened since the last logged frame, for the next log entry.
+    nonisolated(unsafe) private var logReoriented = false
+    nonisolated(unsafe) private var logHoopPick: CGRect?
 
     // Load shedding
     nonisolated(unsafe) private var frameIndex = 0
@@ -171,6 +197,43 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
         return last
     }
 
+    /// The camera now delivers the picture the other way up. The hoop, the
+    /// ball tracks and the net grid are all in the old picture's coordinates,
+    /// so the hoop search starts again; a shot in the air is dropped and a
+    /// call already made stands, as when a pause starts. Runs on the
+    /// pipeline's queue, after any frame in progress. The session video keeps
+    /// recording, so from here on it's the other way up.
+    func reorient() {
+        queue.async { [self] in
+            guard !isStopped else { return }
+            tracker.reset()
+            pendingEstimate = nil
+            if let call = netCheck.flush(meter: net.meter) { publish(call) }
+            net.reset()
+            calibration.reset()
+            logReoriented = true
+            logHoopPick = nil
+            publishHoop(now: lastFrameTime, force: true)
+            publishOtherHoops(now: lastFrameTime, force: true)
+        }
+    }
+
+    /// The player picked a hoop from the ones in view: it's tracked from now
+    /// on and never swapped for another automatically (HoopRectSmoother).
+    /// Ball tracks so far were measured against the old hoop, so the tracker
+    /// starts again; a call waiting for the net stands.
+    func preferHoop(_ rect: CGRect) {
+        queue.async { [self] in
+            guard !isStopped, rect.width > 0, rect.height > 0 else { return }
+            calibration.prefer(rect, timestamp: lastFrameTime)
+            tracker.reset()
+            pendingEstimate = nil
+            logHoopPick = rect
+            publishHoop(now: lastFrameTime, force: true)
+            publishOtherHoops(now: lastFrameTime, force: true)
+        }
+    }
+
     func attachTelemetry(logger: DetectionLogger) {
         detectionLogger = logger
         sessionStartTime = nil
@@ -210,8 +273,10 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
         guard let scene = detector.detectScene(buffer: buffer, region: region) else { return }
         let now = CMTimeGetSeconds(scene.frameTimestamp)
 
+        lastFrameTime = now
         calibration.updateBaskets(scene.baskets, timestamp: scene.frameTimestamp)
         publishHoop(now: now)
+        publishOtherHoops(now: now)
         publishBall(scene.ball?.boundingBox, now: now)
 
         // Before the tracker: on the frame a shot resolves the grid should
@@ -296,16 +361,21 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
         }
     }
 
-    /// A crop around the hoop and the shot ball while a shot is in flight;
-    /// nil (full frame) otherwise, so a new release anywhere is still seen.
+    /// A crop around the hoop and the shot ball while a shot is in flight.
+    /// While no hoop is held (none found yet, or lost), every other frame is
+    /// a zoomed tile of the search (DetectionRegion.searchTile): a near rim
+    /// seen from low or to one side often only scores as a hoop with the
+    /// extra pixels. Otherwise nil (full frame), so a new release anywhere is
+    /// still seen.
     private func focusRegion(for buffer: CMSampleBuffer) -> CGRect? {
-        guard HoopTrack.CV.focusDuringShots,
-              let ball = tracker.shotBallBox,
-              let hoop = calibration.state.hoopRect,
-              let pixels = CMSampleBufferGetImageBuffer(buffer) else { return nil }
-        return DetectionRegion.around(hoop: hoop, ball: ball,
-                                      frameWidth: Double(CVPixelBufferGetWidth(pixels)),
-                                      frameHeight: Double(CVPixelBufferGetHeight(pixels)))
+        guard let pixels = CMSampleBufferGetImageBuffer(buffer) else { return nil }
+        let width = Double(CVPixelBufferGetWidth(pixels)), height = Double(CVPixelBufferGetHeight(pixels))
+        if HoopTrack.CV.focusDuringShots, let ball = tracker.shotBallBox, let hoop = calibration.state.hoopRect {
+            return DetectionRegion.around(hoop: hoop, ball: ball, frameWidth: width, frameHeight: height)
+        }
+        guard HoopTrack.CV.tiledHoopSearch, !calibration.state.isTracking else { return nil }
+        searchIndex &+= 1
+        return DetectionRegion.searchTile(frame: searchIndex, frameWidth: width, frameHeight: height)
     }
 
     private func makeShot(from outcome: ShotTracker.Outcome,
@@ -336,7 +406,7 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
 
     // MARK: - Main-actor publishing (throttled)
 
-    private func publishHoop(now: Double) {
+    private func publishHoop(now: Double, force: Bool = false) {
         let state = calibration.state
         let kind: Int
         switch state {
@@ -345,10 +415,21 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
         case .lost:     kind = 2
         }
         // State changes go out immediately; rect movement at ~15 Hz.
-        guard kind != lastHoopKind || (kind == 1 && now - lastHoopPublish > 1.0 / 15) else { return }
+        guard force || kind != lastHoopKind || (kind == 1 && now - lastHoopPublish > 1.0 / 15) else { return }
         lastHoopKind = kind
         lastHoopPublish = now
         Task { @MainActor [weak delegate] in delegate?.pipelineHoopChanged(state) }
+    }
+
+    /// The other hoops in view, when the list changes (at most ~4 Hz).
+    private func publishOtherHoops(now: Double, force: Bool = false) {
+        let rects = calibration.otherHoops
+        let changed = rects.count != lastOtherHoops.count
+            || zip(rects, lastOtherHoops).contains { HoopRectSmoother.overlap($0, $1) < 0.5 }
+        guard force || (changed && now - lastOtherHoopsPublish > 0.25) else { return }
+        lastOtherHoops = rects
+        lastOtherHoopsPublish = now
+        Task { @MainActor [weak delegate] in delegate?.pipelineOtherHoops(rects) }
     }
 
     private func publishBall(_ box: CGRect?, now: Double) {
@@ -395,6 +476,10 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
             break
         }
         entry.netActivity = netActivity
+        // A turn or a hoop pick since the last logged frame, so shot-eval
+        // replays the same hoop search (ShotReplay.applyHoopEvents).
+        if logReoriented { entry.reoriented = true; logReoriented = false }
+        if let pick = logHoopPick { entry.hoopPick = box(pick); logHoopPick = nil }
         if let published {
             entry.checkedEvent = published.result == .make ? "make" : "miss"
             entry.checkedConfidence = published.confidence

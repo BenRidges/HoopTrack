@@ -44,7 +44,10 @@ final class CVPipelineStopTests: XCTestCase {
     private final class Delegate: ShotPipelineDelegate {
         deinit {} // Keep: see "Explicit deinit" in CLAUDE.md
         private(set) var shots: [DetectedShot] = []
-        func pipelineHoopChanged(_ state: CalibrationState) {}
+        private(set) var hoopStates: [CalibrationState] = []
+        private(set) var otherHoops: [CGRect] = []
+        func pipelineHoopChanged(_ state: CalibrationState) { hoopStates.append(state) }
+        func pipelineOtherHoops(_ rects: [CGRect]) { otherHoops = rects }
         func pipelineBallMoved(_ box: CGRect?) {}
         func pipelineShotStarted() {}
         func pipelineShotResolved(_ shot: DetectedShot) { shots.append(shot) }
@@ -167,6 +170,49 @@ final class CVPipelineStopTests: XCTestCase {
         await stopping.value
         XCTAssertTrue(stopped.isSet)
         await fulfillment(of: [processed], timeout: 2)
+    }
+
+    // MARK: - Turning the phone, picking a hoop
+
+    func test_reorient_settlesTheCallWaitingForTheNet_andFindsTheHoopAgain() async {
+        let delegate = Delegate()
+        let (pipeline, frames) = pipeline(ScriptedDetector(balls: lob(drift: 0.08), hoop: rim), delegate: delegate)
+        // The graze is called at about frame 88 and waits up to 0.7 s for the net.
+        for n in 0...100 { frames.send(frame(n)) }
+        await settle()
+        XCTAssertTrue(delegate.shots.isEmpty)
+        XCTAssertFalse(delegate.hoopStates.contains(.looking))
+
+        pipeline.reorient()
+        frames.send(frame(101))
+        await settle()
+        XCTAssertEqual(delegate.shots.map(\.result), [.miss], "a call already made stands")
+        XCTAssertTrue(delegate.hoopStates.contains(.looking), "the hoop search starts again")
+        XCTAssertEqual(delegate.hoopStates.last, .tracking(hoopRect: rim))
+        let last = await pipeline.stop()
+        XCTAssertTrue(last.isEmpty, "handed over once, at the turn")
+    }
+
+    func test_preferHoop_tracksThePlayersHoop_andOffersTheOther() async {
+        let delegate = Delegate()
+        let (pipeline, frames) = pipeline(ScriptedDetector(balls: [:], hoop: rim), delegate: delegate)
+        for n in 0...5 { frames.send(frame(n)) }
+        await settle()
+        XCTAssertEqual(delegate.hoopStates.last, .tracking(hoopRect: rim))
+
+        let chosen = CGRect(x: 0.1, y: 0.65, width: 0.04, height: 0.04)
+        pipeline.preferHoop(chosen)
+        frames.send(frame(6))
+        await settle()
+        XCTAssertEqual(delegate.hoopStates.last?.hoopRect, chosen)
+
+        // The chosen hoop is never seen (the detector only finds `rim`):
+        // it's lost, but not swapped for `rim` behind the player's back.
+        for n in 7...300 { frames.send(frame(n)) }
+        await settle()
+        XCTAssertEqual(delegate.hoopStates.last, .lost(lastKnownHoopRect: chosen))
+        XCTAssertEqual(delegate.otherHoops, [rim], "the hoop it had is offered back")
+        _ = await pipeline.stop()
     }
 
     nonisolated private final class Flag: @unchecked Sendable {

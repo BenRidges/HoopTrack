@@ -14,13 +14,14 @@ import SwiftData
 /// portrait except for the live shooting session, which forces landscape
 /// via LandscapeHostingController.
 ///
-/// Landscape means landscape-right only: the capture connection is fixed
-/// at 0° (sensor-native), so in the other landscape the picture — and the
-/// shot tracker's idea of "up" — would be upside down.
+/// Landscape means either way round. The camera turns with the screen
+/// (LiveOrientation), so the detector and the shot tracker always get the
+/// picture upright. When only one way was allowed, a phone propped the
+/// other way gave the model an upside-down gym and it never found the hoop.
 enum OrientationLock {
     enum Mode {
         case portraitOnly
-        case landscapeRight
+        case landscape
     }
 
     @MainActor static var mode: Mode = .portraitOnly
@@ -35,8 +36,8 @@ final class HoopTrackAppDelegate: NSObject, UIApplicationDelegate {
         supportedInterfaceOrientationsFor window: UIWindow?
     ) -> UIInterfaceOrientationMask {
         switch OrientationLock.mode {
-        case .portraitOnly:   return .portrait
-        case .landscapeRight: return .landscapeRight
+        case .portraitOnly: return .portrait
+        case .landscape:    return .landscape
         }
     }
 }

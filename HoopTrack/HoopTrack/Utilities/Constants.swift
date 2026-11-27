@@ -36,7 +36,27 @@ nonisolated enum HoopTrack {
         /// ShotTracker's temporal gating rejects one-frame false positives,
         /// and a blurred ball in flight often scores 0.3–0.5.
         static let ballConfidence: Float = 0.30
+        /// A hoop box this confident counts on the first frame it's seen.
         static let hoopConfidence: Float = 0.45
+        /// Weaker hoop boxes, down to the model's own NMS floor, count once
+        /// they've stayed in one place for `hoopSettleSec`, and always keep a
+        /// hoop already being tracked. A near rim seen from low and to one
+        /// side scores about 0.35 in the full frame (Ben's gym footage,
+        /// Nov 2026) while far rims score 0.8, so with 0.45 alone the app
+        /// locked onto a hoop nobody was shooting at. Off-hoop boxes at this
+        /// level never held one place for even 0.5 s in that footage.
+        static let hoopCandidateConfidence: Float = 0.25
+        /// Hoop boxes kept per frame, most confident first. Weak boxes often
+        /// belong to the near hoop, so the cap mustn't squeeze them out.
+        static let maxHoopCandidates = 4
+        static let hoopSettleSec: Double = 0.4
+        /// Once the hoop is lost, only a box where it was counts for this
+        /// long before the biggest other hoop is taken (the phone moved).
+        static let hoopHomeSec: Double = 3
+        /// While no hoop is held, alternate full frames with zoomed tiles
+        /// (DetectionRegion.searchTiles): twice the pixels per rim. Near rims
+        /// in Ben's gym went from passing 0.45 in 18–27% of frames to 99%.
+        static let tiledHoopSearch = true
         /// Shots below this confidence are flagged for review in the summary.
         static let lowConfidence: Double = 0.6
         /// While a shot is in flight, detect in a crop around the hoop and the

@@ -70,4 +70,38 @@ final class DetectionRegionTests: XCTestCase {
         let box = CGRect(x: 0.1, y: 0.2, width: 0.3, height: 0.4)
         XCTAssertEqual(DetectionRegion.toFullFrame(box, from: CGRect(x: 0, y: 0, width: 1, height: 1)), box)
     }
+
+    // MARK: - Hoop search tiles
+
+    func test_searchTile_evenFramesUseTheFullFrame() {
+        for frame in [0, 2, 4, 10] {
+            XCTAssertNil(DetectionRegion.searchTile(frame: frame, frameWidth: width, frameHeight: height))
+        }
+    }
+
+    func test_searchTile_oddFramesCycleThreeSquaresAcrossTheFrame() throws {
+        let tiles = try [1, 3, 5].map { try XCTUnwrap(DetectionRegion.searchTile(frame: $0, frameWidth: width, frameHeight: height)) }
+        for tile in tiles {
+            let size = pixelSize(tile)
+            XCTAssertEqual(size.w, 640, accuracy: 1e-6)
+            XCTAssertEqual(size.h, 640, accuracy: 1e-6, "square in pixels, so Vision doesn't letterbox it")
+            XCTAssertTrue(contains(CGRect(x: 0, y: 0, width: 1, height: 1), tile))
+        }
+        XCTAssertEqual(Double(tiles[0].minX), 0, accuracy: 1e-9)
+        XCTAssertEqual(Double(tiles[1].midX), 0.5, accuracy: 1e-9)
+        XCTAssertEqual(Double(tiles[2].maxX), 1, accuracy: 1e-9)
+        XCTAssertEqual(DetectionRegion.searchTile(frame: 7, frameWidth: width, frameHeight: height), tiles[0])
+    }
+
+    func test_searchTile_anyRimUnderAQuarterOfTheFrameFitsWholeInOneTile() throws {
+        let tiles = try [1, 3, 5].map { try XCTUnwrap(DetectionRegion.searchTile(frame: $0, frameWidth: width, frameHeight: height)) }
+        for x in stride(from: 0.0, through: 0.75, by: 0.01) {
+            let rim = CGRect(x: x, y: 0.6, width: 0.25, height: 0.1)
+            XCTAssertTrue(tiles.contains { contains($0, rim) }, "rim at x = \(x)")
+        }
+    }
+
+    func test_searchTile_noFrameSize_isNil() {
+        XCTAssertNil(DetectionRegion.searchTile(frame: 1, frameWidth: 0, frameHeight: 720))
+    }
 }

@@ -314,12 +314,9 @@ struct Report {
         var count = 0
         let sorted = entries.sorted { $0.timestampSec < $1.timestampSec }
         for (i, entry) in sorted.enumerated() where i < trace.frames.count {
-            let top = Array(ShotReplay.hoops(in: entry).prefix(1))
-            if let rim = smoother.choose(from: top) {
-                smoother.update(basketRect: rim, timestamp: entry.timestampSec)
-            } else {
-                smoother.updateNoDetection(timestamp: entry.timestampSec)
-            }
+            _ = ShotReplay.applyHoopEvents(of: entry, to: &smoother)
+            let top = Array(ShotReplay.hoopCandidates(in: entry).prefix(1))
+            smoother.observe(top, at: entry.timestampSec)
             let topOnly = smoother.state == .looking ? nil : smoother.smoothedRect
             switch (topOnly, trace.frames[i].hoop) {
             case (nil, nil): break

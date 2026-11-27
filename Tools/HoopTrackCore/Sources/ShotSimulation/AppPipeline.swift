@@ -53,11 +53,7 @@ struct AppPipeline {
     mutating func process(time: Double, scene: SceneDetections, region: CGRect?,
                           luma: ([CGPoint]) -> [UInt8]?) -> DetectionLogEntry {
         // CourtCalibrationService.updateBaskets
-        if let rim = smoother.choose(from: scene.baskets.map { $0.box.cgRect }) {
-            smoother.update(basketRect: rim, timestamp: time)
-        } else {
-            smoother.updateNoDetection(timestamp: time)
-        }
+        smoother.observe(scene.baskets.map { .init(rect: $0.box.cgRect, confidence: $0.confidence) }, at: time)
 
         // watchNet (before the tracker, as in the app)
         let points = net.aim(at: netHoop, aspect: tracker.aspect)

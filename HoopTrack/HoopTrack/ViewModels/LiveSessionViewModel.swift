@@ -42,6 +42,12 @@ final class LiveSessionViewModel: ObservableObject, ShotPipelineDelegate {
     @Published private(set) var phase: Phase = .starting
     @Published private(set) var hoopStatus: HoopStatus = .searching
     @Published private(set) var hoopRect: CGRect?
+    /// Hoops in view other than the tracked one (Vision-normalised), so the
+    /// player can tap the one they're shooting at.
+    @Published private(set) var otherHoops: [CGRect] = []
+    /// Which way up the picture is captured: follows the phone between the
+    /// two landscape holds (LiveOrientation).
+    @Published private(set) var cameraOrientation: CameraOrientation = .landscape
     @Published private(set) var ballBox: CGRect?
     @Published private(set) var isPaused = false
     @Published private(set) var shotInFlight = false
@@ -114,6 +120,7 @@ final class LiveSessionViewModel: ObservableObject, ShotPipelineDelegate {
     private var flightTimeout: Task<Void, Never>?
     private var limitWatcher: Task<Void, Never>?
     private var idleWatcher: Task<Void, Never>?
+    private var orientationWatcher: AnyCancellable?
     /// The last shot, tap or button press (see `checkIdle`).
     private var lastActivity = Date.distantPast
     /// Video in a long break can be cut (not with telemetry on: its frames
@@ -216,7 +223,14 @@ final class LiveSessionViewModel: ObservableObject, ShotPipelineDelegate {
 
     private func startTracking() {
         guard let session, pipeline == nil else { return }
-        camera.configureSession(mode: .rear, orientation: .landscape)
+        // Watch first, then read: a turn reported in between isn't missed.
+        orientationWatcher = NotificationCenter.default.publisher(for: LiveOrientation.didChange)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.orientationChanged(to: LiveOrientation.current) }
+            }
+        cameraOrientation = LiveOrientation.current
+        camera.configureSession(mode: .rear, orientation: cameraOrientation)
         camera.startSession()
 
         let detector = BallDetectorFactory.make(BallDetectorFactory.active)
@@ -373,6 +387,8 @@ final class LiveSessionViewModel: ObservableObject, ShotPipelineDelegate {
     }
 
     private func stopWatchers() {
+        orientationWatcher?.cancel()
+        orientationWatcher = nil
         limitWatcher?.cancel()
         idleWatcher?.cancel()
         flightTimeout?.cancel()
@@ -547,6 +563,46 @@ final class LiveSessionViewModel: ObservableObject, ShotPipelineDelegate {
     }
 
     private static let tipSpacingSec: Double = 4
+
+    func pipelineOtherHoops(_ rects: [CGRect]) {
+        otherHoops = hoopStatus == .manual ? [] : rects
+    }
+
+    // MARK: - Which hoop, which way up
+
+    /// The phone was turned round to the other landscape hold. Capture and
+    /// preview turn with it so the picture stays upright, and the hoop is
+    /// found again: every box so far is upside down in the new picture.
+    func orientationChanged(to orientation: CameraOrientation) {
+        guard orientation != cameraOrientation, phase != .ending else { return }
+        cameraOrientation = orientation
+        guard let pipeline else { return }
+        camera.setOrientation(orientation)
+        pipeline.reorient()
+        if hoopStatus != .manual { hoopStatus = .searching }
+        hoopRect = nil
+        ballBox = nil
+        otherHoops = []
+        adviceCandidate = nil
+        setupAdvice = nil
+        if shotInFlight {
+            // The pipeline drops the shot in the air.
+            shotInFlight = false
+            flightTimeout?.cancel()
+        }
+    }
+
+    /// The player tapped one of `otherHoops`: it's the hoop from now on.
+    func chooseHoop(_ rect: CGRect) {
+        guard phase == .live, hoopStatus != .manual, let pipeline else { return }
+        pipeline.preferHoop(rect)
+        hoopRect = rect
+        hoopStatus = .tracking
+        otherHoops = otherHoops.filter { HoopRectSmoother.overlap($0, rect) < 0.2 }
+        adviceCandidate = nil
+        lastActivity = clock()
+        haptics.tap()
+    }
 
     func pipelineBallMoved(_ box: CGRect?) {
         ballBox = box

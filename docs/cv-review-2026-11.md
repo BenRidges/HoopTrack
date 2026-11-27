@@ -134,8 +134,31 @@ from release to rim height, assuming a 2.2 m release height. Angles outside
   seen.
 - To switch it off, set `HoopTrack.CV.focusDuringShots` to false.
 
-**Capture**: 1280×720 at 60 fps when the camera has such a format, locked to
-landscape-right. HEVC recording is fed from the same buffers as the CV, so
+**Finding the hoop** (changed 28 November 2026, after the app never found
+the rim on Ben's first gym test):
+
+- The live screen used to be landscape-right only with capture fixed at
+  0°. A phone propped the other way round gave the model an upside-down
+  gym, where no hoop scored over 0.44, so the hoop was never found. Both
+  landscape holds now work: capture and preview turn with the phone
+  (`LiveOrientation`) and the hoop search starts again.
+- A near rim seen from low and to one side scored ~0.35 in the full frame
+  (over 0.45 in only 18–27% of frames), while far rims scored 0.8, so the
+  app locked onto a hoop nobody was shooting at. Weak boxes (≥ 0.25) now
+  count once they've held still for 0.4 s, and keep a hoop being tracked.
+- While no hoop is held, every other frame is one of three zoomed tiles
+  (`DetectionRegion.searchTile`): twice the pixels per rim, and the near
+  rims passed 0.45 in 99% of samples.
+- The other hoops in view are drawn as dashed brackets; tapping one tracks
+  it and it's never swapped automatically. That's the fix for a camera set
+  up under one hoop to film shots at another.
+- Measured on Ben's clip (2 samples/s, share of the time locked on the
+  hoop being shot at, four camera positions): before 100 / 0 / 0 / 0%,
+  now 100 / 97 / 91 / 0% (the last needs the tap). No box off a hoop
+  held one place long enough to count.
+
+**Capture**: 1280×720 at 60 fps when the camera has such a format, in
+either landscape hold. HEVC recording is fed from the same buffers as the CV, so
 video offsets line up with shots and the replay can jump to each one. When
 the phone reaches `.serious` thermal state, detection drops to every other
 frame and recording stays at full rate. This happens before iOS throttles
