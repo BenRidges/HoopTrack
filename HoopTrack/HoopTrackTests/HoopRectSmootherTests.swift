@@ -226,6 +226,20 @@ final class HoopRectSmootherTests: XCTestCase {
         assertRect(smoother.smoothedRect, far)
     }
 
+    func test_observe_phoneMoved_takesTheHoopInItsNewPlaceAtOnce() {
+        var smoother = HoopRectSmoother(homeSec: 3)
+        smoother.observe([Candidate(rect: near, confidence: 0.8), Candidate(rect: far, confidence: 0.9)], at: 0)
+        // Picked up and propped somewhere else: a few blank frames, then
+        // both hoops in new places.
+        var t = feed(&smoother, [], frames: 30, from: 1.0 / 30)
+        XCTAssertEqual(smoother.state, .lost)
+        let moved = near.offsetBy(dx: -0.25, dy: -0.1)
+        t = feed(&smoother, [Candidate(rect: moved, confidence: 0.8),
+                             Candidate(rect: far.offsetBy(dx: 0.3, dy: -0.05), confidence: 0.9)], frames: 1, from: t)
+        XCTAssertEqual(smoother.state, .tracking)
+        assertRect(smoother.smoothedRect, moved)
+    }
+
     func test_prefer_tracksThePlayersHoop_andNeverSwapsItAutomatically() {
         var smoother = HoopRectSmoother(homeSec: 3)
         smoother.observe([Candidate(rect: far, confidence: 0.9), Candidate(rect: near, confidence: 0.9)], at: 0)

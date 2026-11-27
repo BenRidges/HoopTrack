@@ -50,8 +50,10 @@ nonisolated enum HoopTrack {
         /// belong to the near hoop, so the cap mustn't squeeze them out.
         static let maxHoopCandidates = 4
         static let hoopSettleSec: Double = 0.4
-        /// Once the hoop is lost, only a box where it was counts for this
-        /// long before the biggest other hoop is taken (the phone moved).
+        /// Once the hoop is lost, a hoop that was in view beside it all along
+        /// is only taken after this long (somebody may just be standing in
+        /// front of the near rim). A box where no hoop was seen before means
+        /// the phone moved, and is taken at once.
         static let hoopHomeSec: Double = 3
         /// While no hoop is held, alternate full frames with zoomed tiles
         /// (DetectionRegion.searchTiles): twice the pixels per rim. Near rims

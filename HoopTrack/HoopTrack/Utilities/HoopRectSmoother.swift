@@ -44,7 +44,8 @@ nonisolated struct HoopRectSmoother: Sendable {
     let strongConfidence: Double
     let weakConfidence: Double
     let weakSettleSec: Double
-    /// After the hoop is lost, only a box where it was counts for this long.
+    /// After the hoop is lost, another hoop that was in view all along
+    /// (a known other) is only taken after this long.
     let homeSec: Double
 
     private(set) var state: State = .looking
@@ -58,6 +59,12 @@ nonisolated struct HoopRectSmoother: Sendable {
     /// Other hoops in view on the last frame (not the one tracked), for the
     /// player to tap if the app picked the wrong one.
     private(set) var others: [CGRect] = []
+    /// Every other hoop seen while the hoop was tracked. Once the hoop is
+    /// lost, one of these is a hoop nobody's shooting at (it was in view the
+    /// whole time), so it waits `homeSec`; a box anywhere else means the
+    /// phone moved, and the biggest is taken at once.
+    private var knownOthers: [CGRect] = []
+    private static let maxKnownOthers = 8
 
     /// A weak box being watched to see whether it stays put.
     private struct Settling: Sendable {
@@ -90,8 +97,9 @@ nonisolated struct HoopRectSmoother: Sendable {
     /// Takes one frame's hoop boxes (possibly none) and moves the tracked
     /// hoop on. Which hoop:
     /// - while tracking, a box overlapping it, however weak;
-    /// - once lost, a box where it was; after `homeSec`, the biggest other
-    ///   hoop (the phone moved) unless the player chose this one;
+    /// - once lost, a box where it was; else the biggest hoop that wasn't
+    ///   in view while tracking (the phone moved), or after `homeSec` any
+    ///   other hoop — never, if the player chose this one;
     /// - otherwise the player's hoop if it's in view, else the biggest —
     ///   the nearest hoop, the one the camera was set up for.
     mutating func observe(_ candidates: [Candidate], at timestamp: Double) {
@@ -109,9 +117,16 @@ nonisolated struct HoopRectSmoother: Sendable {
         case .lost:
             if let home = smoothedRect, let rect = Self.bestOverlap(valid.map(\.rect), with: home) {
                 update(basketRect: rect, timestamp: timestamp)
-            } else if preferredRect == nil, timestamp - (lostSince ?? timestamp) >= homeSec,
-                      let rect = Self.biggest(accepted) {
-                update(basketRect: rect, timestamp: timestamp)
+            } else if preferredRect == nil {
+                let known = knownOthers
+                let new = accepted.filter { box in !known.contains { Self.overlap(box, $0) >= 0.2 } }
+                if let rect = Self.biggest(new) {
+                    // Somewhere it's never been seen: the picture moved.
+                    knownOthers = []
+                    update(basketRect: rect, timestamp: timestamp)
+                } else if timestamp - (lostSince ?? timestamp) >= homeSec, let rect = Self.biggest(accepted) {
+                    update(basketRect: rect, timestamp: timestamp)
+                }
             }
         case .looking:
             let preferred = preferredRect.flatMap { Self.bestOverlap(accepted, with: $0) }
@@ -126,6 +141,20 @@ nonisolated struct HoopRectSmoother: Sendable {
             if !seen.contains(where: { Self.overlap($0, rect) >= 0.5 }) { seen.append(rect) }
         }
         others = seen
+        if state == .tracking { remember(seen) }
+    }
+
+    private mutating func remember(_ hoops: [CGRect]) {
+        for hoop in hoops {
+            if let i = knownOthers.firstIndex(where: { Self.overlap($0, hoop) >= 0.5 }) {
+                knownOthers[i] = hoop
+            } else {
+                knownOthers.append(hoop)
+            }
+        }
+        if knownOthers.count > Self.maxKnownOthers { knownOthers.removeFirst(knownOthers.count - Self.maxKnownOthers) }
+        // The tracked hoop isn't an "other" (a box that drifted onto it).
+        if let current = smoothedRect { knownOthers.removeAll { Self.overlap($0, current) >= 0.2 } }
     }
 
     /// The player tapped this hoop: track it from now on.
@@ -137,6 +166,7 @@ nonisolated struct HoopRectSmoother: Sendable {
         lostSince = nil
         settling = []
         others = []
+        knownOthers = []
     }
 
     /// The boxes that count as hoops this frame: the strong ones, and weak
@@ -196,6 +226,7 @@ nonisolated struct HoopRectSmoother: Sendable {
         preferredRect = nil
         settling = []
         others = []
+        knownOthers = []
     }
 
     /// Which of this frame's hoop detections is the one being tracked.
