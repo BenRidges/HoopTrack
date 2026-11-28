@@ -248,4 +248,82 @@ final class ShotTrackerStartTests: XCTestCase {
         XCTAssertEqual(started.count, 1)
         XCTAssertGreaterThanOrEqual(started.first?.time ?? 0, 0.29)
     }
+
+    // MARK: - How much rise
+
+    /// A ball rising 1.2 rim diameters (0.214 frame heights) in 0.3 s from
+    /// just below the rim line, `size` image widths across, then falling.
+    private func shortRise(_ t: Double, x: Double, size: Double) -> [CGRect] {
+        let rimLine = 0.80 - 0.15 * 0.10
+        let s = min(t, 0.6)
+        return [ball(x, rimLine - 0.107 + 1.43 * s - 2.38 * s * s, size: size)]
+    }
+
+    func test_shortRiseAtTheRimsDepth_starts() {
+        // A putback, or the part of a far jump shot the full frame saw:
+        // 1.2 rim diameters of rise, 2.4 of the ball's own diameters.
+        var tracker = ShotTracker()
+        let events = run(duration: 0.6, fps: 30, tracker: &tracker) { t in
+            self.shortRise(t, x: 0.47, size: 0.05)
+        }
+        XCTAssertEqual(starts(events).count, 1)
+    }
+
+    func test_sameImageRiseBesideThePhone_doesNotStart() {
+        // The same image rise by a ball twice that size, at half the rim's
+        // distance: it climbed half as far (1.2 of its own diameters, a
+        // toss or a lift), alec-park-2020-07-11 9.6 s.
+        var tracker = ShotTracker()
+        let events = run(duration: 0.6, fps: 30, tracker: &tracker) { t in
+            self.shortRise(t, x: 0.30, size: 0.10)
+        }
+        XCTAssertTrue(starts(events).isEmpty)
+    }
+
+    // MARK: - Seen only falling onto the hoop
+
+    func test_shotSeenOnlyFalling_startsAndIsCalled() {
+        // The full frame missed the whole rise (a small ball flying away
+        // from the phone) and sees it from the top of its arc down into
+        // the hoop (Nov 2026 gym clip 19.67).
+        var tracker = ShotTracker()
+        let events = run(duration: 1.6, fps: 30, tracker: &tracker) { t in
+            t >= 0.62 && t <= 1.2 ? [self.ball(0.5, self.arcY(t))] : []
+        }
+        let started = starts(events)
+        XCTAssertEqual(started.count, 1)
+        XCTAssertEqual(started.first?.seenRising, false)
+        XCTAssertEqual(outcomes(events).map(\.result), [.make])
+    }
+
+    func test_ballFallingInFrontOfTheHoop_nearTheLens_doesNotStart() {
+        // A lob back from under the hoop passing in front of it: nearer the
+        // lens, twice the size of a ball at the rim's depth.
+        var tracker = ShotTracker()
+        let events = run(duration: 1.6, fps: 30, tracker: &tracker) { t in
+            t >= 0.62 && t <= 1.2 ? [self.ball(0.5, self.arcY(t), size: 0.09)] : []
+        }
+        XCTAssertTrue(starts(events).isEmpty)
+    }
+
+    func test_ballFallingWideOfTheBoard_doesNotStart() {
+        var tracker = ShotTracker()
+        let events = run(duration: 1.6, fps: 30, tracker: &tracker) { t in
+            t >= 0.62 && t <= 1.2 ? [self.ball(0.80, self.arcY(t))] : []
+        }
+        XCTAssertTrue(starts(events).isEmpty)
+    }
+
+    func test_ballComingBackDownJustAfterACall_doesNotStartAnother() {
+        // The shot is called; the ball bounces high off the rim and comes
+        // down onto the hoop again half a second later.
+        var tracker = ShotTracker()
+        let events = run(duration: 2.6, fps: 30, tracker: &tracker) { t in
+            if t <= 1.2 { return [self.ball(0.5, self.arcY(t))] }
+            let s = t - 1.3 + 0.62
+            return t >= 1.3 && s <= 1.2 ? [self.ball(0.52, self.arcY(s))] : []
+        }
+        XCTAssertEqual(starts(events).count, 1)
+        XCTAssertEqual(outcomes(events).count, 1)
+    }
 }

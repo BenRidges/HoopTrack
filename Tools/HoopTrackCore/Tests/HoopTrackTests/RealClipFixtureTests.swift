@@ -125,11 +125,19 @@ private let CEIL_CAM1_PHANTOMS = 0
 private let FLOOR_CAM2_DET = 29       // 29/29 (rim-as-ball phantoms no longer block shots)
 private let FLOOR_CAM2_RIGHT = 29     // 29/29
 private let CEIL_CAM2_PHANTOMS = 2
-private let FLOOR_A0711_DET = 17      // 17/22: 153.05 was a lucky match before (a phantom's
-                                      // close-up crop happened to catch the real release);
-                                      // releases against the trees are a detector limit
-private let FLOOR_A0711_RIGHT = 17    // 17/17
-private let CEIL_A0711_PHANTOMS = 6
+private let FLOOR_A0711_DET = 20      // 20/22 since shots start from a smaller rise and
+                                      // from the fall onto the hoop (Nov 2026 gym clip):
+                                      // +114.90, +130.46, +321.85. 153.05 was a lucky match
+                                      // before (a phantom's close-up crop happened to catch
+                                      // the real release); releases against the trees are a
+                                      // detector limit
+private let FLOOR_A0711_RIGHT = 20    // 20/20
+private let CEIL_A0711_PHANTOMS = 9   // was 6. Two of the three new ones are the events the
+                                      // labels' notes leave out as unconfirmed shots: 264.30
+                                      // make (263.45 "probably a make") and 303.37 miss
+                                      // (302.50 "air ball if it was a shot"). 10.01 miss is a
+                                      // ball tossed up beside the phone, 4 rim widths wide of
+                                      // the hoop
 private let FLOOR_A0801_DET = 6       // 6/40: the model calls this rim a ball until 430 s
 private let FLOOR_A0801_RIGHT = 2     // 2/6: hoop found in 1% of frames (camera far below
                                       // the rim); 464.05 miss is a flagged make, 559.50 a

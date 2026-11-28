@@ -292,11 +292,14 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
             recorder?.isHolding = false
             // A held call can't wait through another shot.
             if let call = netCheck.flush(meter: net.meter) { published.append(call) }
-            pendingEstimate = calibration.state.hoopRect.flatMap { hoop in
-                CourtPositionEstimator.estimate(ballBox: release.box,
-                                                ballDiameter: release.ballDiameter,
-                                                rimBox: hoop,
-                                                horizontalFOV: fieldOfView())
+            // A shot first seen falling onto the hoop wasn't seen leaving
+            // the hands: no position, distance or arc for it.
+            pendingEstimate = calibration.state.hoopRect.flatMap { (hoop: CGRect) -> CourtPositionEstimator.Estimate? in
+                guard release.seenRising else { return nil }
+                return CourtPositionEstimator.estimate(ballBox: release.box,
+                                                       ballDiameter: release.ballDiameter,
+                                                       rimBox: hoop,
+                                                       horizontalFOV: fieldOfView())
             }
 
         case .resolved(let outcome):
