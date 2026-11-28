@@ -37,6 +37,11 @@ final class LiveOrientationTests: XCTestCase {
         vm.orientationChanged(to: other)
         XCTAssertEqual(vm.cameraOrientation, other)
         XCTAssertEqual(pipeline.reorients, 1)
+        // Left to the pipeline: clearing it here would let a "tracking"
+        // published before the turn count as finding the hoop again.
+        XCTAssertEqual(vm.hoopRect, hoop)
+        XCTAssertEqual(vm.hoopStatus, .tracking)
+        XCTAssertEqual(vm.otherHoops.count, 1)
         // The pipeline then publishes the restarted search; a late
         // "tracking" from before the turn doesn't count as finding it.
         vm.pipelineHoopChanged(.tracking(hoopRect: hoop))

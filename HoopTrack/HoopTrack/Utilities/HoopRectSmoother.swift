@@ -65,10 +65,12 @@ nonisolated struct HoopRectSmoother: Sendable {
     /// automatically; reset() forgets it.
     private(set) var preferredRect: CGRect?
 
-    /// A hoop in view other than the tracked one, and when it was last seen.
+    /// A hoop in view other than the tracked one: when it was last seen,
+    /// and on how many frames.
     private struct Seen: Sendable {
         var rect: CGRect
         var lastSeen: Double
+        var sightings = 1
     }
     /// Other hoops seen in the last `otherHoldSec`. Held across frames: a
     /// search tile shows only part of the picture, and a weak box can drop
@@ -100,8 +102,12 @@ nonisolated struct HoopRectSmoother: Sendable {
     /// A frame this long after the previous one follows a gap.
     private static let gapSec = 0.5
     /// A hoop this many times the area of the chosen one replaces it while
-    /// the choice is provisional (jitter and partial boxes never do).
+    /// the choice is provisional (jitter and partial boxes never do)...
     private static let biggerFactor = 1.25
+    /// ...once it's been seen on this many frames: one stray box mustn't
+    /// take the hoop away. A near rim found by the tiled search turns up in
+    /// its tile every sixth frame, so this takes ~0.2 s of the second.
+    private static let takeoverSightings = 3
 
     init(alpha: Double = 0.4, lostTimeoutSec: Double = 0.5,
          strongConfidence: Double = Double(HoopTrack.CV.hoopConfidence),
@@ -148,8 +154,9 @@ nonisolated struct HoopRectSmoother: Sendable {
         case .tracking:
             if let until = provisionalUntil, timestamp >= until { provisionalUntil = nil }
             if provisionalUntil != nil, let current = smoothedRect,
-               let bigger = Self.biggest(accepted.filter {
-                   Self.overlap($0, current) < 0.2 && Self.area($0) >= Self.biggerFactor * Self.area(current)
+               let bigger = Self.biggest(accepted.filter { box in
+                   Self.overlap(box, current) < 0.2 && Self.area(box) >= Self.biggerFactor * Self.area(current)
+                       && seenBefore(box) >= Self.takeoverSightings - 1
                }) {
                 // Snap, as for any new hoop. The one it replaces is still in
                 // view: an other hoop now.
@@ -199,6 +206,11 @@ nonisolated struct HoopRectSmoother: Sendable {
         settling = []
         recentOthers.removeAll { Self.overlap($0.rect, rect) >= 0.2 }
         knownOthers.removeAll { Self.overlap($0, rect) >= 0.2 }
+    }
+
+    /// How many earlier frames showed `box` as another hoop.
+    private func seenBefore(_ box: CGRect) -> Int {
+        recentOthers.filter { Self.overlap($0.rect, box) >= 0.3 }.map(\.sightings).max() ?? 0
     }
 
     /// An automatic choice: provisional for `searchSec`.
@@ -252,6 +264,7 @@ nonisolated struct HoopRectSmoother: Sendable {
         for rect in seen {
             if let i = recentOthers.firstIndex(where: { Self.overlap($0.rect, rect) >= 0.3 }) {
                 recentOthers[i].lastSeen = t
+                recentOthers[i].sightings += 1
                 // A box cut off at a tile's edge doesn't shrink it.
                 if Self.area(rect) >= 0.7 * Self.area(recentOthers[i].rect) { recentOthers[i].rect = rect }
             } else {

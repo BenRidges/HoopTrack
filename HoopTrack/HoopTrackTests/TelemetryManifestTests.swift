@@ -37,9 +37,15 @@ final class TelemetryManifestTests: XCTestCase {
         var tile = entry(1.000, balls: [[0.1, 0.5, 0.03, 0.05, 0.9]])
         tile.region = [0, 0.0556, 0.5, 0.8889]
         let whole = entry(1.017, balls: [[0.1, 0.5, 0.03, 0.05, 0.9], [0.8, 0.5, 0.03, 0.05, 0.8]])
-        let labels = TelemetryManifest.labels(near: 1.0, in: [tile, whole])
-        XCTAssertEqual(labels.detections.count, 2, "the whole frame, with the ball outside the tile")
-        XCTAssertNil(labels.region)
+        let between = TelemetryManifest.labels(near: 1.0085, in: [tile, whole])
+        XCTAssertEqual(between.detections.count, 2, "the whole frame, with the ball outside the tile")
+        XCTAssertNil(between.region)
+
+        // A picture taken on the tile frame itself keeps its boxes (a
+        // neighbour's would put a moving ball a frame out), flagged partial.
+        let onTile = TelemetryManifest.labels(near: 1.0, in: [tile, whole])
+        XCTAssertEqual(onTile.detections.count, 1)
+        XCTAssertNotNil(onTile.region)
 
         // Only a crop nearby: its boxes, and where they're from.
         let cropOnly = TelemetryManifest.labels(near: 1.0, in: [tile])

@@ -421,7 +421,10 @@ struct DetectorModel {
         }
         // The model only sees the region (a search tile, or the crop around
         // a shot): a hoop mostly outside it isn't found on that frame.
+        // One partly inside comes back cut at the region's edge, as Vision's
+        // regionOfInterest does.
         baskets.removeAll { $0.box.coveredFraction(by: region) < 0.6 }
+        for k in baskets.indices { baskets[k].box = baskets[k].box.intersection(region) ?? baskets[k].box }
         for k in baskets.indices {
             baskets[k].confidence = Double(max(Float(baskets[k].confidence), HoopTrack.CV.hoopCandidateConfidence))
         }

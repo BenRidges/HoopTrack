@@ -241,16 +241,29 @@ final class HoopRectSmootherTests: XCTestCase {
     }
 
     func test_observe_aBiggerHoopFoundWhileSearching_takesOver() {
-        // The far rim scores well everywhere; the near one only in a zoomed
-        // tile, a few frames later.
+        // The far rim scores well everywhere; the near one only in its
+        // zoomed tile, every sixth frame.
         var smoother = HoopRectSmoother(searchSec: 1)
         smoother.observe([Candidate(rect: far, confidence: 0.9)], at: 0)
         assertRect(smoother.smoothedRect, far)
         XCTAssertTrue(smoother.isSearching, "a fresh automatic choice is provisional")
-        smoother.observe([Candidate(rect: far, confidence: 0.9)], at: 1.0 / 60)
-        smoother.observe([Candidate(rect: near, confidence: 0.7)], at: 2.0 / 60)
+        for frame in 1...13 {
+            let inTile = frame % 6 == 1
+            smoother.observe([Candidate(rect: inTile ? near : far, confidence: 0.8)], at: Double(frame) / 60)
+            if frame < 13 { assertRect(smoother.smoothedRect, far, "frame \(frame): not on one or two sightings") }
+        }
         assertRect(smoother.smoothedRect, near)
         XCTAssertEqual(smoother.others, [far])
+    }
+
+    func test_observe_oneStrayBigBox_doesNotTakeTheHoop() {
+        var smoother = HoopRectSmoother(searchSec: 1)
+        smoother.observe([Candidate(rect: far, confidence: 0.9)], at: 0)
+        let stray = CGRect(x: 0.6, y: 0.2, width: 0.1, height: 0.1)
+        smoother.observe([Candidate(rect: far, confidence: 0.9), Candidate(rect: stray, confidence: 0.6)], at: 0.3)
+        feed(&smoother, [Candidate(rect: far, confidence: 0.9)], frames: 10, from: 0.32)
+        assertRect(smoother.smoothedRect, far)
+        XCTAssertEqual(smoother.state, .tracking)
     }
 
     func test_observe_afterTheSearch_theChoiceStands() {

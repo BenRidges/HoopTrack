@@ -111,20 +111,29 @@ nonisolated struct TelemetryManifest: Codable, Sendable, Equatable {
         labels(near: time, in: log, tolerance: tolerance).detections
     }
 
-    /// The boxes for a frame at `time`, from the log frames within
-    /// `tolerance`, and the region they cover when it isn't the whole
-    /// picture (top-left origin). A frame detected whole is preferred: while
-    /// the hoop is searched for every other logged frame is a zoomed tile,
-    /// whose boxes leave out everything outside it. `log` must be in time order.
+    /// The boxes for a frame at `time`, from the log frame nearest it within
+    /// `tolerance`, and the region they cover when that frame was detected in
+    /// a crop (top-left origin). While the hoop is searched for, every other
+    /// logged frame is a zoomed tile whose boxes leave out everything outside
+    /// it, so a frame detected whole is used instead when it's about as
+    /// close (within half a frame more). A picture taken exactly on a crop
+    /// frame keeps that frame's boxes: a neighbour's would put a moving ball
+    /// a frame out. `log` must be in time order.
     static func labels(near time: Double, in log: [DetectionLogEntry],
                        tolerance: Double = 1.0 / 40) -> (detections: [Detection], region: [Double]?) {
-        let near = Array(entries(within: tolerance, of: time, in: log))
-        let whole = near.filter { $0.region == nil }
-        guard let entry = (whole.isEmpty ? near : whole).min(by: {
-            abs($0.timestampSec - time) < abs($1.timestampSec - time)
-        }) else { return ([], nil) }
+        let near = entries(within: tolerance, of: time, in: log)
+        func gap(_ e: DetectionLogEntry) -> Double { abs(e.timestampSec - time) }
+        guard var entry = near.min(by: { gap($0) < gap($1) }) else { return ([], nil) }
+        if entry.region != nil,
+           let whole = near.filter({ $0.region == nil }).min(by: { gap($0) < gap($1) }),
+           gap(whole) <= gap(entry) + Self.halfFrameSec {
+            entry = whole
+        }
         return (detections(in: entry), entry.region.flatMap(topLeft))
     }
+
+    /// Half a frame at 60 fps.
+    private static let halfFrameSec = 1.0 / 120
 
     private static func detections(in entry: DetectionLogEntry) -> [Detection] {
         var out: [Detection] = []

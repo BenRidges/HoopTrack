@@ -111,7 +111,11 @@ struct AppPipeline {
 
     /// A frame with nothing usable (the phone being moved).
     mutating func blank(time: Double) -> DetectionLogEntry {
-        process(time: time, scene: SceneDetections(balls: [], baskets: [], views: []), region: nil, luma: { _ in nil })
+        // The camera keeps delivering frames while the phone moves, and
+        // CVPipeline picks a region for each (the search tiles, once lost).
+        let region = region()
+        return process(time: time, scene: SceneDetections(balls: [], baskets: [], views: []), region: region,
+                       luma: { _ in nil })
     }
 
     /// End of the recording: anything still held is settled with the
