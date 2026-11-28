@@ -44,15 +44,22 @@ nonisolated final class CourtCalibrationService {
     /// still replace: CVPipeline runs the tiled search meanwhile.
     var isSearching: Bool { smoother.isSearching }
 
+    /// A shot the hoop vote follows at a hoop other than the one held, for
+    /// CVPipeline to crop around (HoopRectSmoother.voteShot).
+    var voteShot: (hoop: CGRect, ball: CGRect)? { smoother.voteShot }
+
     func reset() {
         smoother.reset()
         state = .looking
     }
 
-    /// Called once per frame with that frame's hoop detections (may be empty).
-    func updateBaskets(_ baskets: [BallDetection], timestamp: CMTime) {
+    /// Called once per frame with that frame's hoop detections (may be
+    /// empty) and its ball boxes, as the shot tracker gets them: until the
+    /// player taps a hoop, the shots decide which one is held
+    /// (HoopRectSmoother's shot vote).
+    func updateBaskets(_ baskets: [BallDetection], balls: [CGRect], timestamp: CMTime) {
         smoother.observe(baskets.map { .init(rect: $0.boundingBox, confidence: Double($0.confidence)) },
-                         at: CMTimeGetSeconds(timestamp))
+                         balls: balls, at: CMTimeGetSeconds(timestamp))
         refreshState()
     }
 

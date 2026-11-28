@@ -30,8 +30,18 @@ struct TraceDecision: Sendable {
     let publishedAt: Double
 }
 
+/// The hoop vote moving on (HoopRectSmoother.shotCounts): a shot counted
+/// at a hoop, or the hoop held changing.
+struct TraceVote: Sendable {
+    let time: Double
+    let held: CGRect?
+    let counts: [(rect: CGRect, shots: Int)]
+    let counted: ShotTracker.Outcome?
+}
+
 struct TraceReplay: Sendable {
     var frames: [TraceFrame] = []
+    var votes: [TraceVote] = []
     var decisions: [TraceDecision] = []
     var calls: [ShotReplay.Call] { decisions.map(\.call) }
 
@@ -65,14 +75,22 @@ struct TraceReplay: Sendable {
             case nil:
                 break
             }
-            smoother.observe(ShotReplay.hoopCandidates(in: entry), at: t)
+            let balls = ShotReplay.balls(in: entry)
+            let heldBefore = smoother.state == .looking ? nil : smoother.smoothedRect
+            let countedBefore = smoother.shotCounts.map(\.shots).reduce(0, +)
+            smoother.observe(ShotReplay.hoopCandidates(in: entry), balls: balls, at: t)
             let hoop = smoother.state == .looking ? nil : smoother.smoothedRect
+            let counted = smoother.shotCounts.map(\.shots).reduce(0, +)
+            let moved = hoop.map { h in heldBefore.map { HoopRectSmoother.overlap($0, h) < 0.2 } ?? false } ?? false
+            if counted > countedBefore || moved {
+                out.votes.append(TraceVote(time: t, held: hoop, counts: smoother.shotCounts,
+                                           counted: counted > countedBefore ? smoother.lastCounted : nil))
+            }
             if useNet, let activity = entry.netActivity {
                 meter.record(activity, at: t)
             } else {
                 meter.reset()
             }
-            let balls = ShotReplay.balls(in: entry)
             let locked = tracker.lockedHoop
             let event = tracker.update(balls: balls, hoop: hoop, time: t)
             out.frames.append(TraceFrame(time: t, hoop: hoop, tracking: tracker.isTrackingShot,
@@ -154,6 +172,36 @@ enum TraceReport {
             if frames > 0, Double(wrong) / Double(frames) > 1.0 / 3 {
                 out.append("session \(n + 1) (\(f(session.start, 1))–\(f(session.end, 1)) s): replayed hoop on the wrong basket "
                            + "\(Int(100 * Double(wrong) / Double(frames)))% of frames from \(f(firstWrong ?? 0)) s")
+                // How the hoop vote went (true basket marked *).
+                for vote in replay.votes where vote.time >= session.start && vote.time <= session.end {
+                    let counts = vote.counts.map { c in
+                        "\(f(Double(c.rect.midX))),\(f(Double(c.rect.midY)))"
+                            + (HoopRectSmoother.overlap(c.rect, truth) >= 0.2 ? "*" : "") + "=\(c.shots)"
+                    }
+                    let shot = vote.counted.map { o in
+                        " | counted \(o.result == .make ? "make" : "miss") released \(f(o.release.time)) s at "
+                            + "\(f(Double(o.release.box.midX))),\(f(Double(o.release.box.midY))), off \(f(o.rimOffset ?? -1)), "
+                            + "size \(f(o.rimBallScale ?? -1)) at-rim, at \(f(Double(o.hoop.midX))),\(f(Double(o.hoop.midY))) w \(f(Double(o.hoop.width), 3))"
+                    } ?? ""
+                    out.append("    \(f(vote.time)) s vote \(counts.joined(separator: " "))"
+                               + (vote.held.map { " holds \(f(Double($0.midX))),\(f(Double($0.midY)))" } ?? "") + shot)
+                    // A shot counted at another basket: what the detector's
+                    // boxes near it really were (run.frames and run.entries
+                    // line up, one per camera frame).
+                    if let o = vote.counted, HoopRectSmoother.overlap(o.hoop, truth) < 0.2 {
+                        var sources: [String: Int] = [:]
+                        for (k, frame) in run.frames.enumerated() where k < run.entries.count
+                            && frame.time >= o.release.time - 0.2 && frame.time <= vote.time {
+                            let balls = ShotReplay.balls(in: run.entries[k])
+                            for (j, b) in balls.enumerated() where j < frame.sources.count
+                                && abs(Double(b.midX - o.hoop.midX)) < 3 * Double(o.hoop.width)
+                                && abs(Double(b.midY - o.hoop.midY)) < 6 * Double(o.hoop.width) {
+                                sources["\(frame.sources[j])", default: 0] += 1
+                            }
+                        }
+                        out.append("        sources near it: \(sources.sorted { $0.value > $1.value }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))")
+                    }
+                }
             }
         }
         return out

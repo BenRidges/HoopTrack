@@ -16,7 +16,8 @@
 //   swift run footage-replay VIEWS.jsonl OUT_DIR [--meta META.json] [--labels LABELS.csv]
 //                            [--segment NAME ...] [--old-app] [--no-tiles] [--no-weak]
 //                            [--no-provisional] [--no-crop] [--idle full|hoop-tile|alternate|cycle]
-//                            [--tap SEGMENT=x,y ...]
+//                            [--tap SEGMENT=x,y ...] [--no-vote] [--no-vote-crop]
+//                            [--vote-lead N] [--vote-confirm N] [--vote-log]
 //
 // VIEWS.jsonl: one line per frame, in time order:
 //   {"t": seconds, "s": "segment", "f": [[cls, conf, x, y, w, h], ...], "t0": [...], ...}
@@ -34,7 +35,14 @@
 //
 // --old-app approximates the app before the hoop-finding fixes (Nov 2026):
 // hoop boxes from 0.45 only, no tiled search, no provisional choice, a lost
-// hoop replaced by any other at once.
+// hoop replaced by any other at once, no shot vote.
+//
+// The shot vote (HoopRectSmoother.vote: the hoop the shots come down at is
+// held until a tap): --no-vote switches it off, --no-vote-crop leaves out its
+// crops around shots at other hoops, --vote-lead / --vote-confirm override
+// HoopTrack.CV.hoopVoteLead / hoopConfirmShots, and --vote-log writes
+// OUT_DIR/votes.csv, every call each of the vote's trackers made. Changes of
+// the hoop held, and the vote's counts, are printed as they happen.
 
 import Foundation
 @testable import HoopTrack
@@ -66,6 +74,16 @@ let noTiles = flag("--no-tiles") || oldApp
 let noWeak = flag("--no-weak") || oldApp
 let noProvisional = flag("--no-provisional") || oldApp
 let noCrop = flag("--no-crop")
+/// --no-vote: the biggest hoop, as before the shot vote (HoopTrack.CV.hoopShotVote).
+let noVote = flag("--no-vote") || oldApp
+/// --vote-lead N / --vote-confirm N: HoopTrack.CV.hoopVoteLead / hoopConfirmShots.
+let voteLead = option("--vote-lead").flatMap(Int.init) ?? HoopTrack.CV.hoopVoteLead
+let voteConfirm = option("--vote-confirm").flatMap(Int.init) ?? HoopTrack.CV.hoopConfirmShots
+/// --vote-log: OUT_DIR/votes.csv, every call each of the vote's trackers made.
+let voteLog = flag("--vote-log")
+/// --no-vote-crop: the vote's shots at other hoops get no crop.
+let noVoteCrop = flag("--no-vote-crop")
+var voteCSV = "segment,t,hoop_x,hoop_y,hoop_w,result,confidence,rim_arrival,rim_offset,came_down,release_t,release_x,release_y,release_d,last_seen,rel_dx,rel_dy,apex_dx,apex_dy,last_dx,last_dy,n,rim_ball\n"
 let idleRegion = option("--idle").flatMap(IdleRegion.init(rawValue:)) ?? .full
 /// --tap SEGMENT=x,y: the player taps the other-hoop bracket at this point
 /// (Vision-normalised) as soon as the app offers one there.
@@ -164,9 +182,10 @@ func makePipeline() -> AppPipeline {
     let strong = Double(HoopTrack.CV.hoopConfidence)
     let smoother = HoopRectSmoother(weakConfidence: noWeak ? strong : Double(HoopTrack.CV.hoopCandidateConfidence),
                                     homeSec: oldApp ? 0 : HoopTrack.CV.hoopHomeSec,
-                                    searchSec: noProvisional ? 0 : HoopTrack.CV.hoopSearchSec)
+                                    searchSec: noProvisional ? 0 : HoopTrack.CV.hoopSearchSec,
+                                    shotVote: !noVote, voteLead: voteLead, confirmShots: voteConfirm)
     return AppPipeline(frameWidth: frameWidth, frameHeight: frameHeight, smoother: smoother,
-                       tiledSearch: !noTiles, idleRegion: idleRegion)
+                       tiledSearch: !noTiles, idleRegion: idleRegion, voteCrop: !noVoteCrop)
 }
 
 // MARK: - Run
@@ -203,6 +222,9 @@ for name in order {
     var log = ""
     var entries: [DetectionLogEntry] = []
     var tap = taps[name]
+    var heldBefore: CGRect?
+    var lastVoteTotal = 0, lastConfirmed = false
+    var mirrors: [(rect: CGRect, tracker: ShotTracker, path: [(Double, CGRect)])] = []
     for frame in seg {
         if let point = tap, let target = pipeline.otherHoops.first(where: { $0.insetBy(dx: -0.01, dy: -0.01).contains(point) }) {
             pipeline.preferHoop(target)
@@ -212,12 +234,55 @@ for name in order {
         let region = pipeline.region()
         let (list, view) = boxes(for: region, in: frame)
         viewCounts[view, default: 0] += 1
-        let entry = pipeline.process(time: frame.t, scene: scene(list), region: region, luma: { _ in nil })
+        let sceneNow = scene(list)
+        let entry = pipeline.process(time: frame.t, scene: sceneNow, region: region, luma: { _ in nil })
+        if voteLog {
+            // Mirror of the vote's trackers (same hoops, same balls, made on
+            // the same frame), to log every call each one made.
+            let balls = sceneNow.balls.map { $0.box.cgRect }
+            var next: [(rect: CGRect, tracker: ShotTracker, path: [(Double, CGRect)])] = []
+            for (rect, _) in pipeline.shotCounts {
+                let old = mirrors.first { HoopRectSmoother.overlap($0.rect, rect) >= 0.3 }
+                var tracker = old?.tracker ?? ShotTracker()
+                var path = old?.path ?? []
+                let event = tracker.update(balls: balls, hoop: rect, time: frame.t)
+                if case .started = event { path = [] }
+                if let b = tracker.shotBallBox, path.last?.1 != b { path.append((frame.t, b)) }
+                if case .resolved(let o)? = event {
+                    let rel = o.release.box
+                    let last = path.last?.1 ?? rel
+                    let apex = path.max { $0.1.midY < $1.1.midY }?.1 ?? rel
+                    let w = Double(rect.width), hy = Double(rect.width) * 16 / 9
+                    func dx(_ b: CGRect) -> String { fmt((Double(b.midX) - Double(rect.midX)) / w, 2) }
+                    func dy(_ b: CGRect) -> String { fmt((Double(b.midY) - Double(rect.maxY)) / hy, 2) }
+                    voteCSV += "\(name),\(fmt(frame.t, 3)),\(fmt(rect.midX, 3)),\(fmt(rect.midY, 3)),\(fmt(rect.width, 4)),"
+                        + "\(o.result == .make ? "make" : "miss"),\(fmt(o.confidence, 2)),\(o.rimArrivalTime.map { fmt($0, 3) } ?? ""),"
+                        + "\(o.rimOffset.map { fmt($0, 2) } ?? ""),\(o.cameDownAtRim ? 1 : 0),\(fmt(o.release.time, 3)),"
+                        + "\(fmt(rel.midX, 3)),\(fmt(rel.midY, 3)),\(fmt(o.release.ballDiameter, 4)),\(fmt(o.lastSeenTime, 3)),"
+                        + "\(dx(rel)),\(dy(rel)),\(dx(apex)),\(dy(apex)),\(dx(last)),\(dy(last)),\(path.count),"
+                        + "\(o.rimBallScale.map { fmt($0, 2) } ?? "")\n"
+                    path = []
+                }
+                next.append((rect, tracker, path))
+            }
+            mirrors = next
+        }
         entries.append(entry)
         log += (try? entry.jsonLine()) ?? ""
         let state: Int
         switch pipeline.hoopState { case .looking: state = 0; case .tracking: state = 1; case .lost: state = 2 }
         let h = pipeline.calibratedHoop ?? .zero
+        // Which hoop is held, whenever that changes (not the EMA moving it).
+        if let held = pipeline.calibratedHoop, heldBefore.map({ HoopRectSmoother.overlap($0, held) < 0.2 }) ?? true {
+            print("\(name): holds the hoop at \(fmt(held.midX, 3)),\(fmt(held.midY, 3)) from \(fmt(frame.t, 2)) s")
+        }
+        if let held = pipeline.calibratedHoop { heldBefore = held }
+        let votes = pipeline.shotCounts.map { "\(fmt($0.rect.midX, 2)),\(fmt($0.rect.midY, 2))=\($0.shots)" }.joined(separator: " ")
+        if pipeline.shotCounts.map(\.shots).reduce(0, +) != lastVoteTotal || pipeline.hoopConfirmedByShots != lastConfirmed {
+            print("\(name): \(fmt(frame.t, 2)) s shot vote \(votes)\(pipeline.hoopConfirmedByShots ? " confirmed" : "")")
+            lastVoteTotal = pipeline.shotCounts.map(\.shots).reduce(0, +)
+            lastConfirmed = pipeline.hoopConfirmedByShots
+        }
         hoopCSV += "\(name),\(fmt(frame.t, 4)),\(state),\(fmt(h.minX)),\(fmt(h.minY)),\(fmt(h.width)),\(fmt(h.height)),\(view)\n"
     }
     pipeline.finish()
@@ -262,6 +327,7 @@ try hoopCSV.write(to: outURL.appendingPathComponent("hoop.csv"), atomically: tru
 try callsCSV.write(to: outURL.appendingPathComponent("calls.csv"), atomically: true, encoding: .utf8)
 try traceCSV.write(to: outURL.appendingPathComponent("trace.csv"), atomically: true, encoding: .utf8)
 try decisionsCSV.write(to: outURL.appendingPathComponent("decisions.csv"), atomically: true, encoding: .utf8)
+if voteLog { try voteCSV.write(to: outURL.appendingPathComponent("votes.csv"), atomically: true, encoding: .utf8) }
 if !labels.isEmpty {
     print("== all")
     print(ShotEvaluation.score(calls: allCalls, labels: allLabels).summary)
