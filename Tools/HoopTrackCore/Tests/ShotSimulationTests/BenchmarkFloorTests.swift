@@ -82,7 +82,8 @@ final class BenchmarkFloorTests: XCTestCase {
 // --scenario <name> --shots <n>`. Re-measured 2026-11-07 after the cv-fix
 // round; the values before it are in brackets.
 private let FLOOR_MIXED_DETECTED = 0.95        // measured 30/30 (27/30)
-private let FLOOR_MIXED_RIGHT = 0.80           // measured 25/30 = 0.83 (23/27)
+private let FLOOR_MIXED_RIGHT = 0.90           // measured 28/30 = 0.93 (23/27); 25/30 before
+                                               // the off-the-ring rule (2026-11-28)
 private let CEIL_MIXED_PHANTOMS = 2            // measured 0 (1)
 private let FLOOR_CAMBACK3_DETECTED = 0.95     // measured 20/20 (20/20)
 private let FLOOR_CAMBACK3_RIGHT = 0.85        // measured 18/20 = 0.90 (18/20)
