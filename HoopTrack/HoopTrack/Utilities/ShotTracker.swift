@@ -241,31 +241,6 @@ nonisolated struct ShotTracker: Sendable {
         /// called bounces off the rim or board and comes back down.
         var lateStartAfterCall: Double = 1.5
 
-        // Scenery (see `fixtures`). On a real gym clip (2026-11) a mural's
-        // painted balls, a ball rack and a sign scored 0.3–0.8 as balls in
-        // most frames, never moving more than a pixel or two; after the shot
-        // ball went unseen for a few frames the flight filter, unsure by
-        // then, took one of them below the rim line as the ball and called
-        // a miss a second before the real one reached the rim.
-        /// A ball box that keeps turning up within this many of its own
-        /// diameters of where it was first seen…
-        var fixtureTolerance: Double = 0.3
-        /// …at least this many times over at least `fixtureSec`, never unseen
-        /// for longer than `fixtureGap` in that time, is scenery the detector
-        /// takes for a ball (or a ball lying still): never the ball in
-        /// flight. Not a ball moving along the line of sight either, which
-        /// stays put in the picture: facing the shooter, a make hangs about
-        /// the rim's spot for a quarter of a second, and the bounce in the
-        /// net about as long again. A ball held still that long (before a
-        /// free throw) is ignored only at that spot, and the shot is seen
-        /// once it lifts off.
-        var fixtureSightings = 8
-        var fixtureSec: Double = 2.0
-        var fixtureGap: Double = 0.5
-        /// Scenery a player walks in front of comes back: once it is
-        /// scenery, a spot is forgotten only after this long unseen (s).
-        var fixtureMemory: Double = 10
-
         // Heading. A shot flies at the hoop: seen from anywhere, its image x
         // moves from the release towards the hoop's (the ball stays in the
         // vertical plane through the release and the hoop, and a line in
@@ -395,28 +370,60 @@ nonisolated struct ShotTracker: Sendable {
         var secondBallConfidence: Double = 0.55
 
         // Things that stand still. The detector boxes some fixed things as a
-        // ball in the same place frame after frame: a ball rack, a ball on
-        // the floor, a mural, a light (on Ben's 2026-11 gym clip, 0.3–0.8
-        // every frame, some only in the shot crop's extra pixels). While the
-        // shot ball is out of sight the filter's reach grows until one of
-        // them fits, and the jump to it reads as a drop through the rim
-        // line far from the hoop: a sure miss, called before the ball has
-        // even come down.
+        // ball in the same place frame after frame: painted balls on a mural,
+        // a ball rack, a ball left on the floor, a sign or a light (on Ben's
+        // 2026-11 gym clip, 0.3–0.8 in most frames, never moving more than a
+        // pixel or two; some only in the shot crop's extra pixels). One
+        // record of such spots (`stillSpots`, built from every ball box but
+        // the shot ball's own) serves three rules, each needing more of it:
+        //   still   — during a shot, never taken for the shot ball, except on
+        //             or right by the hoop. While the shot ball is out of
+        //             sight the filter's reach grows until one of them fits,
+        //             and the jump to it reads as a drop through the rim line
+        //             far from the hoop: a sure miss before the ball came down.
+        //   resting — between shots, not a ball in play (`ballsInPlay`), so
+        //             CVPipeline can zoom in on the hoop with it outside.
+        //   fixture — scenery: never the ball in flight, even by the hoop,
+        //             and never a second ball at the rim. Between shots it's
+        //             still tracked: on the gym clip some far starts got the
+        //             rise they needed only through a link from a fixture.
+        // A ball out of the hands moves under gravity, about a diameter or
+        // more a frame, and is never this still except at the very top of
+        // its arc.
 
-        /// A box whose centre is within this many of its diameters of an
-        /// earlier one, at about its size (±25%), is the same thing again.
-        /// The detector's boxes on a fixed thing move by under 0.1 diameters.
+        /// A box whose centre is within this many of its diameters of a
+        /// spot's first sighting, at about its size (within
+        /// `stillSizeRatio`), is the same thing again. The detector's boxes on
+        /// a fixed thing move by under 0.1 diameters and ~6% in size.
         var stillRadius: Double = 0.25
-        /// Seen that still this many times over at least `stillSpan`
-        /// seconds, it isn't a ball in flight: once out of the hands, the
-        /// shot ball moves under gravity and is never this still for this
-        /// long except at the very top of its arc, and its own boxes don't
-        /// count (only boxes the tracker didn't take for the shot ball do).
+        var stillSizeRatio: Double = 1.25
+        /// Sightings further apart than this (s) break a spot's run: the
+        /// detector misses a fixed thing now and then, and the zoomed views
+        /// leave it out on every other frame. A spot that hasn't yet been
+        /// still is forgotten after it.
+        var stillGap: Double = 0.5
+        /// still: seen this many times over at least `stillSpan` seconds.
         var stillSightings: Int = 3
         var stillSpan: Double = 0.1
-        /// A still spot is remembered this long after its last sighting:
-        /// some are only seen in the shot crop, so once per shot.
+        /// A spot that has been still is remembered this long after its last
+        /// sighting: some are only seen in the shot crop, so once per shot,
+        /// and scenery a player walks in front of comes back.
         var stillMemory: Double = 30
+        /// resting: the spot's unbroken run has lasted this long, and the
+        /// ball's own track hasn't left the spot meanwhile (a dribbled ball
+        /// comes back to the same heights every bounce, but is seen in
+        /// between). Gather, set point and push take ~0.5 s; a ball held
+        /// near the lens that long is kept in play by BallsInPlay.
+        var restingSec: Double = 0.5
+        /// fixture: at least this many sightings in one unbroken run of at
+        /// least `fixtureSec`. Not a ball moving along the line of sight,
+        /// which stays put in the picture: facing the shooter, a make hangs
+        /// about the rim's spot for a quarter of a second, and the bounce in
+        /// the net about as long again. A ball held still that long (before
+        /// a free throw) is ignored only at that spot, and the shot is seen
+        /// once it lifts off.
+        var fixtureSightings = 8
+        var fixtureSec: Double = 2.0
 
         /// The ball flies to the rim, so its apparent size heads for that of
         /// a ball at the rim's depth and stops there (the board is ~0.4 m
@@ -496,7 +503,13 @@ nonisolated struct ShotTracker: Sendable {
         let box: CGRect
         let first: Double
         var last: Double
-        var count: Int
+        var sightings: Int
+        /// The current unbroken run (no two sightings more than
+        /// `Tuning.stillGap` apart): when it began, and its sightings.
+        var runStart: Double
+        var runSightings: Int
+        /// Once a fixture, a fixture while it's remembered.
+        var isFixture = false
     }
     /// The release's horizontal offset from the hoop's centre, rim widths
     /// (see Tuning, "Heading").
@@ -507,17 +520,6 @@ nonisolated struct ShotTracker: Sendable {
     /// The furthest the shot ball has come towards the hoop since the
     /// release, rim widths (`closing`).
     private var headway: Double = 0
-
-    /// A spot where ball boxes keep turning up (see Tuning, "Scenery").
-    private struct Fixture: Sendable {
-        /// Where it was first seen; never moved, so nothing creeping along
-        /// (a ball rolling slowly) stays one.
-        let box: CGRect
-        let first: Double
-        var last: Double
-        var sightings: Int
-    }
-    private var fixtures: [Fixture] = []
 
     /// Image aspect ratio (width / height). Converts width-normalised sizes
     /// into height-normalised units for vertical thresholds.
@@ -543,23 +545,16 @@ nonisolated struct ShotTracker: Sendable {
     }
 
     /// Between shots: the latest box of each ball that may be in play, i.e.
-    /// every ball being tracked except one that has sat still (seen for at
-    /// least `stillSec`, and not moved its own diameter in that time). What
-    /// sits still is the picture (a ball on a mural or a rack, a light) or a
-    /// ball nobody's touching; a ball just found may be the one about to be
-    /// shot. CVPipeline only zooms in on the hoop while these are all inside
-    /// the zoomed view (DetectionRegion.idleTile).
+    /// every ball being tracked except one resting on a still spot (Tuning,
+    /// "Things that stand still"). What rests is the picture (a ball on a
+    /// mural or a rack, a light) or a ball nobody's touching; a ball just
+    /// found may be the one about to be shot. CVPipeline only zooms in on the
+    /// hoop while these are all inside the zoomed view (DetectionRegion.idleTile).
     var ballsInPlay: [CGRect] {
         guard case .idle = phase else { return [] }
-        let stillSec = 0.5
         return candidates.compactMap { track -> CGRect? in
-            guard let first = track.first, let last = track.last else { return nil }
-            // Over the last `stillSec` only: a track can pass from a ball
-            // onto something it went by.
-            let moved = track.reversed().prefix { last.time - $0.time <= stillSec }
-                .map { distance(from: $0, to: last.box) }.max() ?? 0
-            let still = last.time - first.time >= stillSec && moved <= diameter(of: last.box)
-            return still ? nil : last.box
+            guard let last = track.last else { return nil }
+            return isResting(track) ? nil : last.box
         }
     }
 
@@ -579,7 +574,6 @@ nonisolated struct ShotTracker: Sendable {
         reachedRim = false
         secondBallTime = -.infinity
         stillSpots = []
-        fixtures = []
     }
 
     // MARK: Per-frame update
@@ -587,31 +581,32 @@ nonisolated struct ShotTracker: Sendable {
     /// Feed one frame. `balls` are all ball candidates this frame (any order);
     /// `hoop` is the smoothed rim box, nil when no rim has been seen.
     mutating func update(balls: [CGRect], hoop liveHoop: CGRect?, time: Double) -> Event? {
-        // Scenery can't be the ball in flight (see Tuning, "Scenery"). Between
-        // shots it's still tracked like any ball, since it never rises by
-        // itself: on the gym clip, leaving it out there lost real shots
-        // whose ball was first seen already high (a far hoop, 27% of balls
-        // found in the full frame) and got the rise a start needs only
-        // through a link from scenery below.
-        let moving = balls.filter { !isFixture($0) }
-        noteFixtures(balls, time: time)
         // During a shot the rim is held where it was at release: the ball
         // passing through the net makes the detected box jump about, which
         // would move the make line mid-shot. The phone is on a stand, so the
         // real rim doesn't move.
-        guard let hoop = shotHoop ?? liveHoop, hoop.width > 0, hoop.height > 0 else { return nil }
+        guard let hoop = shotHoop ?? liveHoop, hoop.width > 0, hoop.height > 0 else {
+            // What stands still is noted whether or not a rim is held.
+            noteStill(balls, except: nil, time: time)
+            return nil
+        }
 
         let rimUnitY = Double(hoop.width) * aspect           // rim diameter, height units
         let rimLine = Double(hoop.maxY) - 0.15 * Double(hoop.height)
-        let plausible = moving.filter { Double($0.width) <= tuning.maxBallToRim * Double(hoop.width) }
+        // A fixture is never the ball in flight, nor a second ball at the rim
+        // (Tuning, "Things that stand still"). Between shots it's tracked
+        // like any ball: it never rises by itself.
+        let plausible = balls.filter {
+            Double($0.width) <= tuning.maxBallToRim * Double(hoop.width) && !isFixture($0)
+        }
 
         if case .idle = phase {
             associate(startable(balls, hoop: hoop), rimUnitY: rimUnitY, time: time)
         } else {
             let bounce = filter.flatMap { self.bounce($0, by: time, hoop: hoop, rimUnitY: rimUnitY) }
-            // Not something that stands still (Tuning, "Things that stand
-            // still"). The shot ball's own boxes never make a still spot, so
-            // the ball held for a moment at the set point stays followed.
+            // Nor, away from the hoop, anything else that stands still. The
+            // shot ball's own boxes never build a still spot, so the ball held
+            // for a moment at the set point stays followed.
             let notStill = plausible.filter { !isStill($0, hoop: hoop, time: time) }
             if let picked = pick(from: notStill, hoop: hoop, bounce: bounce, rimUnitY: rimUnitY, time: time) {
                 history.append(Sample(box: picked.box, time: time))
@@ -693,54 +688,6 @@ nonisolated struct ShotTracker: Sendable {
         let pixelAspect = Double(box.width) * aspect / Double(box.height)
         return pixelAspect >= tuning.rimShapedAspect
             && Double(box.width) >= tuning.rimShapedMinWidth * Double(hoop.width)
-    }
-
-    /// Whether `box` sits on a spot where ball boxes have kept turning up
-    /// (see Tuning, "Scenery").
-    func isFixture(_ box: CGRect) -> Bool {
-        fixtures.contains { Self.isScenery($0, tuning) && sameFixtureSpot(box, $0.box) }
-    }
-
-    private static func isScenery(_ fixture: Fixture, _ tuning: Tuning) -> Bool {
-        fixture.sightings >= tuning.fixtureSightings && fixture.last - fixture.first >= tuning.fixtureSec
-    }
-
-    /// Same place and size, to within the box jitter of something that
-    /// isn't moving.
-    private func sameFixtureSpot(_ a: CGRect, _ b: CGRect) -> Bool {
-        let da = diameter(of: a), db = diameter(of: b)
-        guard da > 0, db > 0, max(da, db) <= 1.35 * min(da, db) else { return false }
-        let dx = Double(a.midX - b.midX) * aspect, dy = Double(a.midY - b.midY)
-        return (dx * dx + dy * dy).squareRoot() <= tuning.fixtureTolerance * max(da, db)
-    }
-
-    /// Counts this frame's boxes against the spots seen so far.
-    private mutating func noteFixtures(_ balls: [CGRect], time: Double) {
-        for box in balls {
-            if let k = fixtures.firstIndex(where: { sameFixtureSpot(box, $0.box) }) {
-                guard fixtures[k].last < time else { continue }
-                if !Self.isScenery(fixtures[k], tuning) && time - fixtures[k].last > tuning.fixtureGap {
-                    // Gone a while before it ever was scenery: start again.
-                    fixtures[k] = Fixture(box: box, first: time, last: time, sightings: 1)
-                } else {
-                    fixtures[k].last = time
-                    fixtures[k].sightings += 1
-                }
-            } else {
-                fixtures.append(Fixture(box: box, first: time, last: time, sightings: 1))
-            }
-        }
-        let tuning = tuning
-        fixtures.removeAll { fixture in
-            time - fixture.last > (Self.isScenery(fixture, tuning) ? tuning.fixtureMemory : tuning.fixtureGap)
-        }
-        // Every moving ball leaves a new spot each frame: keep the ones seen
-        // most, then the latest (a spot forming now over one already gone).
-        if fixtures.count > 48 {
-            fixtures = Array(fixtures.sorted {
-                ($0.sightings, $0.last, $0.first) > ($1.sightings, $1.last, $1.first)
-            }.prefix(48))
-        }
     }
 
     /// Between shots: extends each track with its nearest ball (closest pairs
@@ -1214,45 +1161,79 @@ nonisolated struct ShotTracker: Sendable {
     /// centre within `stillRadius` of its diameter, about the same size.
     private func sameSpot(_ spot: CGRect, _ box: CGRect) -> Bool {
         let a = diameter(of: spot), b = diameter(of: box)
-        guard a > 0, b > 0, max(a, b) <= 1.25 * min(a, b) else { return false }
+        guard a > 0, b > 0, max(a, b) <= tuning.stillSizeRatio * min(a, b) else { return false }
         let dx = Double(box.midX - spot.midX) * aspect, dy = Double(box.midY - spot.midY)
         return (dx * dx + dy * dy).squareRoot() <= tuning.stillRadius * min(a, b)
     }
 
-    /// Whether `box`, seen at `time`, is something that stands still (see
-    /// Tuning, "Things that stand still"). Not on or right by the hoop: a
-    /// ball can sit on the rim or hang in the net for a moment, and the rim
+    /// still: whether `box`, seen at `time`, is something that stands still
+    /// (it counts as a sighting itself). Not on or right by the hoop: a ball
+    /// can sit on the rim or hang in the net for a moment, and the rim
     /// itself taken for a ball has rules of its own.
     private func isStill(_ box: CGRect, hoop: CGRect, time: Double) -> Bool {
         let nearHoop = hoop.insetBy(dx: -0.5 * hoop.width, dy: -0.5 * hoop.width * aspect)
         guard !nearHoop.contains(CGPoint(x: box.midX, y: box.midY)) else { return false }
         return stillSpots.contains { spot in
-            sameSpot(spot.box, box) && spot.count + 1 >= tuning.stillSightings && time - spot.first >= tuning.stillSpan
+            sameSpot(spot.box, box) && spot.sightings + 1 >= tuning.stillSightings
+                && time - spot.first >= tuning.stillSpan
+        }
+    }
+
+    /// fixture: whether `box` sits on a spot that has been scenery (see
+    /// Tuning, "Things that stand still").
+    func isFixture(_ box: CGRect) -> Bool {
+        stillSpots.contains { $0.isFixture && sameSpot($0.box, box) }
+    }
+
+    /// resting: whether the ball `track` follows sits on a spot whose
+    /// unbroken run of sightings has lasted `restingSec`, without having left
+    /// it in that time.
+    private func isResting(_ track: [Sample]) -> Bool {
+        guard let last = track.last else { return false }
+        let recent = track.reversed().prefix { last.time - $0.time <= tuning.restingSec }
+        return stillSpots.contains { spot in
+            spot.last >= last.time && last.time - spot.runStart >= tuning.restingSec
+                && recent.allSatisfy { sameSpot(spot.box, $0.box) }
         }
     }
 
     /// Remembers where ball boxes keep turning up in the same place. The
-    /// shot ball's own box doesn't count. A spot is built from sightings
-    /// at most 0.5 s apart; once it has been still long enough it's kept
-    /// for `stillMemory`, otherwise it's forgotten after 0.5 s.
+    /// shot ball's own box doesn't count. A spot is forgotten `stillGap`
+    /// after its last sighting until it has been still, and `stillMemory`
+    /// after once it has.
     private mutating func noteStill(_ balls: [CGRect], except shotBox: CGRect?, time: Double) {
+        let tuning = tuning
         func confirmed(_ s: StillSpot) -> Bool {
-            s.count >= tuning.stillSightings && s.last - s.first >= tuning.stillSpan
+            s.sightings >= tuning.stillSightings && s.last - s.first >= tuning.stillSpan
         }
         for box in balls where box != shotBox {
-            if let i = stillSpots.firstIndex(where: { sameSpot($0.box, box) && (confirmed($0) || time - $0.last <= 0.5) }) {
-                if stillSpots[i].last < time {
-                    stillSpots[i].last = time
-                    stillSpots[i].count += 1
-                }
-            } else {
-                stillSpots.append(StillSpot(box: box, first: time, last: time, count: 1))
+            guard let i = stillSpots.firstIndex(where: {
+                sameSpot($0.box, box) && (confirmed($0) || time - $0.last <= tuning.stillGap)
+            }) else {
+                stillSpots.append(StillSpot(box: box, first: time, last: time, sightings: 1,
+                                            runStart: time, runSightings: 1))
+                continue
+            }
+            guard stillSpots[i].last < time else { continue }
+            if time - stillSpots[i].last > tuning.stillGap {
+                stillSpots[i].runStart = time
+                stillSpots[i].runSightings = 0
+            }
+            stillSpots[i].last = time
+            stillSpots[i].sightings += 1
+            stillSpots[i].runSightings += 1
+            if stillSpots[i].runSightings >= tuning.fixtureSightings,
+               time - stillSpots[i].runStart >= tuning.fixtureSec {
+                stillSpots[i].isFixture = true
             }
         }
-        stillSpots.removeAll { time - $0.last > (confirmed($0) ? tuning.stillMemory : 0.5) }
+        stillSpots.removeAll { time - $0.last > (confirmed($0) ? tuning.stillMemory : tuning.stillGap) }
+        // Every moving ball leaves a new spot each frame: keep fixtures, then
+        // the spots seen most, then the latest.
         if stillSpots.count > 48 {
-            // The longest-standing first.
-            stillSpots = Array(stillSpots.sorted { $0.count > $1.count }.prefix(48))
+            stillSpots = Array(stillSpots.sorted {
+                ($0.isFixture ? 1 : 0, $0.sightings, $0.last) > ($1.isFixture ? 1 : 0, $1.sightings, $1.last)
+            }.prefix(48))
         }
     }
 
