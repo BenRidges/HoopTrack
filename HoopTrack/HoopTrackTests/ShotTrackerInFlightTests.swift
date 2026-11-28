@@ -132,6 +132,41 @@ final class ShotTrackerInFlightTests: XCTestCase {
         XCTAssertEqual(outcomes.first?.rimArrivalTime ?? 0, highArcRimTime, accuracy: 0.03)
     }
 
+    // MARK: - Things that stand still
+
+    func test_ballStandingStill_whileTheShotIsAboveTheFrame_isNotTakenForIt() {
+        // A ball on the floor below the hoop comes into view (the shooter
+        // stepped away from it) while the shot is above the frame, and the
+        // shot ball is missed for a few frames as it comes back in. Taken
+        // for the shot ball, the jump to it reads as a drop through the
+        // rim line: a sure miss before the ball has come down.
+        var tracker = ShotTracker()
+        let floorBall = box(0.62, 0.3)
+        let outcomes = run(duration: 2.6, tracker: &tracker) { t in
+            var balls = t <= 1.9 && !(t > 1.3 && t < 1.47)
+                ? [self.box(0.5, self.highArcY(t))].compactMap(self.framed) : []
+            if t > 0.8 { balls.append(floorBall) }
+            return balls
+        }
+        XCTAssertEqual(outcomes.map(\.result), [.make])
+        XCTAssertEqual(outcomes.first?.rimArrivalTime ?? 0, highArcRimTime, accuracy: 0.03)
+    }
+
+    func test_ballComingBackAtTheRimsSize_afterItShrankFast_isFollowed() {
+        // Released near the lens, the ball's box shrinks fast at first and
+        // then levels off at the size of a ball at the rim (0.49 rim
+        // widths). Unseen over the top of the arc, the filter's steady
+        // depth rate would have it far smaller by the time it comes down.
+        var tracker = ShotTracker()
+        func size(_ t: Double) -> Double { t < 0.15 ? 0.11 - 0.4 * t : 0.05 }
+        let outcomes = run(duration: 2.0, tracker: &tracker) { t in
+            guard t <= 1.2, !(t > 0.3 && t < 0.9) else { return [] }
+            return [self.box(0.5, self.arcY(t), size: size(t))]
+        }
+        XCTAssertEqual(outcomes.map(\.result), [.make])
+        XCTAssertEqual(outcomes.first?.rimArrivalTime ?? 0, 0.96, accuracy: 0.03)
+    }
+
     func test_rimShapedBall_doesNotStopAMakeBeingSeen() {
         var tracker = ShotTracker()
         let outcomes = run(duration: 2.0, tracker: &tracker) { t in

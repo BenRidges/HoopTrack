@@ -16,10 +16,12 @@
 //   atRim ──(falls out the bottom of the net / vanishes in it)──▶ MAKE
 //   atRim ──(pops back up)──▶ inFlight   (rim bounce — may still drop)
 //   atRim ──(leaves the rim sideways)──▶ MISS
+//   atRim ──(crossed further out than a ball in the ring can, falls past)──▶ MISS
 //   any  ──(timeout / lost)──▶ best guess, flagged low confidence
 //
 // From release on, a BallFilter (Kalman) predicts each frame's position and
-// decides which detection is the shot ball.
+// decides which detection is the shot ball; boxes on things that stand
+// still (a ball rack, a ball on the floor) are never taken for it.
 
 import Foundation
 #if canImport(CoreGraphics)
@@ -93,6 +95,26 @@ nonisolated struct ShotTracker: Sendable {
         var startBelowRimTolerance: Double = 0.75
         /// Half-width of the "through the rim" column as a fraction of rim width.
         var columnHalfWidth: Double = 0.55
+        /// Where a ball inside the ring can be when its centre is at rim
+        /// height, rim widths either side of the hoop's centre: the ring's
+        /// inner radius less the ball's, (0.229 − 0.12) m / 0.49 m. Seen from
+        /// anywhere, its image offset is its sideways offset, plus parallax
+        /// for a hoop off the middle of the picture (a ball nearer or further
+        /// than the ring's centre shifts against it): at most this times
+        /// √(1 + tan²(angle off the lens axis)). A ball crossing the rim line
+        /// further out than that (and the slack) isn't inside the ring: a
+        /// ball on the rim has its centre above the rim, so this is one
+        /// that came down on the rim's edge and is falling off it, beside or
+        /// in front of or behind the ring. On Ben's gym clip (2026-11) every
+        /// make crossed within 0.18; three balls that rolled off the side
+        /// crossed at 0.36–0.49 and were called makes.
+        var throughRimHalfWidth: Double = 0.222
+        /// Box centres (ball and hoop) and the crossing's interpolation.
+        var throughRimSlack: Double = 0.1
+        /// A ball that crossed outside the ring, then fell below the hoop
+        /// box or wasn't seen going through it. Under 0.9: the net check has
+        /// the last word.
+        var offRimEdgeConfidence: Double = 0.65
         /// Shot gives up after this long without resolving.
         var flightTimeout: Double = 3.5
         /// Ball unseen this long ends the shot early.
@@ -263,6 +285,43 @@ nonisolated struct ShotTracker: Sendable {
         var secondBallLookback: Double = 0.3
         /// Such a call is flagged: below `HoopTrack.CV.lowConfidence`.
         var secondBallConfidence: Double = 0.55
+
+        // Things that stand still. The detector boxes some fixed things as a
+        // ball in the same place frame after frame: a ball rack, a ball on
+        // the floor, a mural, a light (on Ben's 2026-11 gym clip, 0.3–0.8
+        // every frame, some only in the shot crop's extra pixels). While the
+        // shot ball is out of sight the filter's reach grows until one of
+        // them fits, and the jump to it reads as a drop through the rim
+        // line far from the hoop: a sure miss, called before the ball has
+        // even come down.
+
+        /// A box whose centre is within this many of its diameters of an
+        /// earlier one, at about its size (±25%), is the same thing again.
+        /// The detector's boxes on a fixed thing move by under 0.1 diameters.
+        var stillRadius: Double = 0.25
+        /// Seen that still this many times over at least `stillSpan`
+        /// seconds, it isn't a ball in flight: once out of the hands, the
+        /// shot ball moves under gravity and is never this still for this
+        /// long except at the very top of its arc, and its own boxes don't
+        /// count (only boxes the tracker didn't take for the shot ball do).
+        var stillSightings: Int = 3
+        var stillSpan: Double = 0.1
+        /// A still spot is remembered this long after its last sighting:
+        /// some are only seen in the shot crop, so once per shot.
+        var stillMemory: Double = 30
+
+        /// The ball flies to the rim, so its apparent size heads for that of
+        /// a ball at the rim's depth and stops there (the board is ~0.4 m
+        /// behind the rim, a few % from 5 m or more). Across a gap the
+        /// filter's steady depth rate can carry it on shrinking well past
+        /// that: when judging whether a box is too long to be the ball, the
+        /// ball is taken to be at least this share of a ball at the rim.
+        /// (Facing the shooter the ball is smaller than that all the way;
+        /// this only lets a longer box through, up to 0.59 rim widths plus
+        /// blur, and the rim taken for a ball, 0.75–1.0, is still too long.)
+        /// On Ben's gym clip the returning
+        /// ball, 0.024 high, was turned down for a predicted 0.014.
+        var minDiameterOfRimBall: Double = 0.8
     }
 
     var tuning = Tuning()
@@ -279,7 +338,9 @@ nonisolated struct ShotTracker: Sendable {
     private enum Phase: Sendable {
         case idle
         case inFlight(Release)
-        case atRim(Release, since: Double, arrival: Double)
+        /// `outsideRing`: it crossed the rim line further from the hoop's
+        /// centre than a ball inside the ring can be (Tuning.throughRimHalfWidth).
+        case atRim(Release, since: Double, arrival: Double, outsideRing: Bool)
     }
 
     private var phase: Phase = .idle
@@ -315,6 +376,18 @@ nonisolated struct ShotTracker: Sendable {
     private var reachedRim = false
     /// Last time another ball was right next to the shot ball.
     private var secondBallTime: Double = -.infinity
+    /// Places where a ball box keeps turning up without moving (see
+    /// Tuning, "Things that stand still").
+    private var stillSpots: [StillSpot] = []
+
+    private struct StillSpot: Sendable {
+        /// The first sighting, which later ones are matched against (so a
+        /// spot can't creep along with something moving slowly).
+        let box: CGRect
+        let first: Double
+        var last: Double
+        var count: Int
+    }
 
     /// Image aspect ratio (width / height). Converts width-normalised sizes
     /// into height-normalised units for vertical thresholds.
@@ -353,6 +426,7 @@ nonisolated struct ShotTracker: Sendable {
         shotHoop = nil
         reachedRim = false
         secondBallTime = -.infinity
+        stillSpots = []
     }
 
     // MARK: Per-frame update
@@ -374,7 +448,11 @@ nonisolated struct ShotTracker: Sendable {
             associate(startable(balls, hoop: hoop), rimUnitY: rimUnitY, time: time)
         } else {
             let bounce = filter.flatMap { self.bounce($0, by: time, hoop: hoop, rimUnitY: rimUnitY) }
-            if let picked = pick(from: plausible, bounce: bounce, rimUnitY: rimUnitY, time: time) {
+            // Not something that stands still (Tuning, "Things that stand
+            // still"). The shot ball's own boxes never make a still spot, so
+            // the ball held for a moment at the set point stays followed.
+            let moving = plausible.filter { !isStill($0, hoop: hoop, time: time) }
+            if let picked = pick(from: moving, hoop: hoop, bounce: bounce, rimUnitY: rimUnitY, time: time) {
                 history.append(Sample(box: picked.box, time: time))
                 lastSeen = time
                 let m = measurement(picked.box, rimUnitY: rimUnitY)
@@ -394,6 +472,8 @@ nonisolated struct ShotTracker: Sendable {
             }
         }
         if isTrackingShot { noteSecondBall(among: plausible, hoop: hoop, time: time) }
+        let shotBox = isTrackingShot && history.last?.time == time ? history.last?.box : nil
+        noteStill(balls, except: shotBox, time: time)
         history.removeAll { time - $0.time > 1.5 }
 
         switch phase {
@@ -414,9 +494,9 @@ nonisolated struct ShotTracker: Sendable {
             return advanceFlight(release: release, hoop: hoop, rimLine: rimLine,
                                  rimUnitY: rimUnitY, time: time)
 
-        case .atRim(let release, let since, let arrival):
+        case .atRim(let release, let since, let arrival, let outsideRing):
             reachedRim = true
-            return advanceAtRim(release: release, since: since, arrival: arrival,
+            return advanceAtRim(release: release, since: since, arrival: arrival, outsideRing: outsideRing,
                                 hoop: hoop, rimLine: rimLine, rimUnitY: rimUnitY, time: time)
         }
     }
@@ -505,7 +585,7 @@ nonisolated struct ShotTracker: Sendable {
     /// During a shot: the candidate the ball filter finds least surprising.
     /// Rejects implausible jumps so a second ball can't hijack the shot.
     /// `restart` when only the loose filter accepts it.
-    private func pick(from balls: [CGRect], bounce: BallFilter.Bounce?, rimUnitY: Double,
+    private func pick(from balls: [CGRect], hoop: CGRect, bounce: BallFilter.Bounce?, rimUnitY: Double,
                       time: Double) -> (box: CGRect, restart: Bool)? {
         guard !balls.isEmpty, let last = history.last else { return nil }
         // Hard cap on movement since the last sighting, whatever the filter says.
@@ -513,7 +593,8 @@ nonisolated struct ShotTracker: Sendable {
 
         if let filter {
             let balls = balls.filter {
-                couldBeShotBall($0, filter: filter, time: time) && couldBeBackInFrame($0, filter: filter, time: time)
+                couldBeShotBall($0, filter: filter, hoop: hoop, time: time)
+                    && couldBeBackInFrame($0, filter: filter, time: time)
             }
             func best(_ f: BallFilter, bounce: BallFilter.Bounce?) -> (box: CGRect, surprise: Double)? {
                 let predicted = f.predicted(at: time)
@@ -680,7 +761,8 @@ nonisolated struct ShotTracker: Sendable {
         let offset = abs(crossX - Double(hoop.midX)) / Double(hoop.width)
 
         if offset <= tuning.columnHalfWidth {
-            phase = .atRim(release, since: time, arrival: crossTime)
+            phase = .atRim(release, since: time, arrival: crossTime,
+                           outsideRing: offset > throughRim(hoop))
             return nil
         }
         // Clear of the rim: an obvious miss when well outside, less sure when it grazed.
@@ -689,10 +771,18 @@ nonisolated struct ShotTracker: Sendable {
                       arrival: crossTime, hoop: hoop, time: time)
     }
 
-    private mutating func advanceAtRim(release: Release, since: Double, arrival: Double,
+    /// How far from the hoop's centre (rim widths) a ball inside the ring
+    /// can cross the rim line (Tuning.throughRimHalfWidth).
+    private func throughRim(_ hoop: CGRect) -> Double {
+        let offAxis = abs(2 * Double(hoop.midX) - 1) * tan(CourtPositionEstimator.defaultHorizontalFOV * .pi / 360)
+        return tuning.throughRimHalfWidth * (1 + offAxis * offAxis).squareRoot() + tuning.throughRimSlack
+    }
+
+    private mutating func advanceAtRim(release: Release, since: Double, arrival: Double, outsideRing: Bool,
                                        hoop: CGRect, rimLine: Double, rimUnitY: Double,
                                        time: Double) -> Event? {
         let seenNow = history.last?.time == time
+        var outsideRing = outsideRing
         if let cur = history.last, seenNow {
             let offset = abs(cur.x - Double(hoop.midX)) / Double(hoop.width)
             // Popped back up off the rim: keep watching, it may still drop.
@@ -700,6 +790,16 @@ nonisolated struct ShotTracker: Sendable {
                 phase = .inFlight(release)
                 reachedApex = false
                 return nil
+            }
+            // Below the rim line and inside the ring after all.
+            if outsideRing, offset <= throughRim(hoop) {
+                outsideRing = false
+                phase = .atRim(release, since: since, arrival: arrival, outsideRing: false)
+            }
+            // Came down outside the ring and is past the rim: fell off its edge.
+            if outsideRing, cur.y < Double(hoop.minY) {
+                return finish(.miss, confidence: tuning.offRimEdgeConfidence, release: release,
+                              arrival: arrival, hoop: hoop, time: time)
             }
             // Out the bottom of the net, still in the column. Sure only if
             // the ball's size says it was at the rim's depth.
@@ -715,7 +815,12 @@ nonisolated struct ShotTracker: Sendable {
             }
         }
         // Nothing dramatic happened: it sat in the net (or the net hid it).
+        // Unless it was last seen outside the ring.
         if time - since >= tuning.settleTime {
+            if outsideRing {
+                return finish(.miss, confidence: tuning.offRimEdgeConfidence, release: release,
+                              arrival: arrival, hoop: hoop, time: time)
+            }
             let confidence = seenNow ? 0.8 : 0.7
             return finish(.make, confidence: confidence, release: release, arrival: arrival, hoop: hoop, time: time,
                           doubts: depthDoubts(release: release, hoop: hoop, arrival: arrival, time: time))
@@ -779,6 +884,52 @@ nonisolated struct ShotTracker: Sendable {
                 secondBallTime = time
                 return
             }
+        }
+    }
+
+    /// Whether `box` is the same thing as the one `spot` was first seen as:
+    /// centre within `stillRadius` of its diameter, about the same size.
+    private func sameSpot(_ spot: CGRect, _ box: CGRect) -> Bool {
+        let a = diameter(of: spot), b = diameter(of: box)
+        guard a > 0, b > 0, max(a, b) <= 1.25 * min(a, b) else { return false }
+        let dx = Double(box.midX - spot.midX) * aspect, dy = Double(box.midY - spot.midY)
+        return (dx * dx + dy * dy).squareRoot() <= tuning.stillRadius * min(a, b)
+    }
+
+    /// Whether `box`, seen at `time`, is something that stands still (see
+    /// Tuning, "Things that stand still"). Not on or right by the hoop: a
+    /// ball can sit on the rim or hang in the net for a moment, and the rim
+    /// itself taken for a ball has rules of its own.
+    private func isStill(_ box: CGRect, hoop: CGRect, time: Double) -> Bool {
+        let nearHoop = hoop.insetBy(dx: -0.5 * hoop.width, dy: -0.5 * hoop.width * aspect)
+        guard !nearHoop.contains(CGPoint(x: box.midX, y: box.midY)) else { return false }
+        return stillSpots.contains { spot in
+            sameSpot(spot.box, box) && spot.count + 1 >= tuning.stillSightings && time - spot.first >= tuning.stillSpan
+        }
+    }
+
+    /// Remembers where ball boxes keep turning up in the same place. The
+    /// shot ball's own box doesn't count. A spot is built from sightings
+    /// at most 0.5 s apart; once it has been still long enough it's kept
+    /// for `stillMemory`, otherwise it's forgotten after 0.5 s.
+    private mutating func noteStill(_ balls: [CGRect], except shotBox: CGRect?, time: Double) {
+        func confirmed(_ s: StillSpot) -> Bool {
+            s.count >= tuning.stillSightings && s.last - s.first >= tuning.stillSpan
+        }
+        for box in balls where box != shotBox {
+            if let i = stillSpots.firstIndex(where: { sameSpot($0.box, box) && (confirmed($0) || time - $0.last <= 0.5) }) {
+                if stillSpots[i].last < time {
+                    stillSpots[i].last = time
+                    stillSpots[i].count += 1
+                }
+            } else {
+                stillSpots.append(StillSpot(box: box, first: time, last: time, count: 1))
+            }
+        }
+        stillSpots.removeAll { time - $0.last > (confirmed($0) ? tuning.stillMemory : 0.5) }
+        if stillSpots.count > 48 {
+            // The longest-standing first.
+            stillSpots = Array(stillSpots.sorted { $0.count > $1.count }.prefix(48))
         }
     }
 
@@ -903,8 +1054,11 @@ nonisolated struct ShotTracker: Sendable {
     /// its apparent diameter across, stretched along its path by motion
     /// blur at most; a box much longer than that (the rim taken for a ball,
     /// two balls in one box) isn't it.
-    private func couldBeShotBall(_ box: CGRect, filter: BallFilter, time: Double) -> Bool {
-        guard let diameter = filter.diameter(at: time) else { return true }
+    private func couldBeShotBall(_ box: CGRect, filter: BallFilter, hoop: CGRect, time: Double) -> Bool {
+        guard let predicted = filter.diameter(at: time) else { return true }
+        // Never smaller than the ball reaching the rim (Tuning.minDiameterOfRimBall).
+        let atRim = tuning.ballToRimAtRim * Double(hoop.width) * aspect
+        let diameter = max(predicted, tuning.minDiameterOfRimBall * atRim)
         let v = filter.velocity
         let blur = (v.x * v.x + v.y * v.y).squareRoot() * tuning.maxExposure
         let long = max(Double(box.width) * aspect, Double(box.height))

@@ -110,6 +110,39 @@ final class ShotTrackerTests: XCTestCase {
         XCTAssertEqual(result.first?.result, .miss)
     }
 
+    func test_offTheRimsEdge_isAMiss() {
+        // Down through rim height 0.42 rim widths right of the centre, where
+        // a ball's centre can't be inside the ring (at most 0.22 + slack),
+        // and on down beside the net: it came off the rim's edge.
+        var tracker = ShotTracker()
+        let events = run(duration: 1.6, tracker: &tracker) { t in
+            t <= 1.2 ? [self.box(0.542, self.arcY(t))] : []
+        }
+        let result = outcomes(events)
+        XCTAssertEqual(result.map(\.result), [.miss])
+        XCTAssertLessThan(result.first?.confidence ?? 1, 0.9, "the net check should get a say")
+    }
+
+    func test_offCentreButInsideTheRing_isStillAMake() {
+        var tracker = ShotTracker()
+        let events = run(duration: 1.6, tracker: &tracker) { t in
+            t <= 1.2 ? [self.box(0.522, self.arcY(t))] : []
+        }
+        XCTAssertEqual(outcomes(events).map(\.result), [.make])
+    }
+
+    func test_onTheRimsEdge_thenRollingIn_isAMake() {
+        // Through rim height on the edge (0.40), then seen inside the ring
+        // below it on the way into the net.
+        var tracker = ShotTracker()
+        let events = run(duration: 1.6, tracker: &tracker) { t in
+            guard t <= 1.2 else { return [] }
+            let x = t < 0.97 ? 0.54 : max(0.505, 0.54 - 0.6 * (t - 0.97))
+            return [self.box(x, self.arcY(t))]
+        }
+        XCTAssertEqual(outcomes(events).map(\.result), [.make])
+    }
+
     // MARK: - Things that aren't shots
 
     func test_dribbling_neverStartsAShot() {

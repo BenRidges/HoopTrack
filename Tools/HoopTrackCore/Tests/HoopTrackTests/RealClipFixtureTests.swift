@@ -131,7 +131,10 @@ private let FLOOR_A0711_DET = 17      // 17/22: 153.05 was a lucky match before 
 private let FLOOR_A0711_RIGHT = 17    // 17/17
 private let CEIL_A0711_PHANTOMS = 6
 private let FLOOR_A0801_DET = 6       // 6/40: the model calls this rim a ball until 430 s
-private let FLOOR_A0801_RIGHT = 2     // 2/6: hoop found in 1% of frames (camera far below
-                                      // the rim); 464.05 miss is a flagged make, 559.50 a
-                                      // stale partial hoop box (see cv-review-2026-11.md)
+private let FLOOR_A0801_RIGHT = 4     // 4/6: hoop found in 1% of frames (camera far below
+                                      // the rim). Was 2: 464.05 (a miss called a flagged
+                                      // make) came right with ShotTracker's size floor and
+                                      // 559.50 (a make called a miss) with its still spots
+                                      // (Nov 2026); 524.10 and 533.85 are makes still
+                                      // called misses (see cv-review-2026-11.md)
 private let CEIL_A0801_PHANTOMS = 3
