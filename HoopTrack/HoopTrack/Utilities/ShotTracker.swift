@@ -241,6 +241,54 @@ nonisolated struct ShotTracker: Sendable {
         /// called bounces off the rim or board and comes back down.
         var lateStartAfterCall: Double = 1.5
 
+        // Scenery (see `fixtures`). On a real gym clip (2026-11) a mural's
+        // painted balls, a ball rack and a sign scored 0.3–0.8 as balls in
+        // most frames, never moving more than a pixel or two; after the shot
+        // ball went unseen for a few frames the flight filter, unsure by
+        // then, took one of them below the rim line as the ball and called
+        // a miss a second before the real one reached the rim.
+        /// A ball box that keeps turning up within this many of its own
+        /// diameters of where it was first seen…
+        var fixtureTolerance: Double = 0.3
+        /// …at least this many times over at least `fixtureSec`, never unseen
+        /// for longer than `fixtureGap` in that time, is scenery the detector
+        /// takes for a ball (or a ball lying still): never the ball in
+        /// flight. Not a ball moving along the line of sight either, which
+        /// stays put in the picture: facing the shooter, a make hangs about
+        /// the rim's spot for a quarter of a second, and the bounce in the
+        /// net about as long again. A ball held still that long (before a
+        /// free throw) is ignored only at that spot, and the shot is seen
+        /// once it lifts off.
+        var fixtureSightings = 8
+        var fixtureSec: Double = 2.0
+        var fixtureGap: Double = 0.5
+        /// Scenery a player walks in front of comes back: once it is
+        /// scenery, a spot is forgotten only after this long unseen (s).
+        var fixtureMemory: Double = 10
+
+        // Heading. A shot flies at the hoop: seen from anywhere, its image x
+        // moves from the release towards the hoop's (the ball stays in the
+        // vertical plane through the release and the hoop, and a line in
+        // that plane projects to a line in the image that ends at the hoop).
+        // A toss to oneself, a throw back up the court, a shot at another
+        // hoop or a rebound rolling away doesn't.
+        /// A shot released at least this many rim widths to one side of the
+        /// hoop in the image (clear of the column by more than the ball's
+        /// own width, so box noise can't decide which way it went)…
+        var headingMinOffset: Double = 2
+        /// …that has closed less than this share of that gap when it drops
+        /// past the rim line outside the column, or is lost, before it ever
+        /// reached the rim, wasn't shot at this hoop: no call. Judged at its
+        /// closest approach (a shot off the front rim comes back out). An
+        /// airball short from the side still covers most of the gap.
+        var headingMinShare: Double = 0.25
+        /// Released nearer than `headingMinOffset` but outside the column by
+        /// about a ball's width, a ball that never came closer and is now
+        /// `headingMinOffset` further out went the other way. (From behind
+        /// the shooter, a miss wide lands a rim width or so out, not two
+        /// beyond where the ball left the hands.)
+        var headingAwayMinOffset: Double = 1.0
+
         // The ball in flight (BallFilter: gravity and perspective from the
         // ball's apparent size). In rim diameters R, so it behaves the same
         // near or far; 1 R ≈ 0.47 m at the rim's depth, where gravity is
@@ -312,6 +360,11 @@ nonisolated struct ShotTracker: Sendable {
         /// frames around the crossing is good to ~3%, so 10% is a ball
         /// clearly nearer the camera (0.7 m in front from 7 m away).
         var inFrontOfRim: Double = 1.10
+        /// A ball this much bigger than one at the rim's depth is at half the
+        /// rim's distance from the lens or nearer: nowhere near the rim
+        /// (carried towards the phone past the hoop at the end of a session,
+        /// tossed up in front of it). No call. Real makes measure 0.65–1.05×.
+        var farInFrontOfRim: Double = 2.0
         /// The flight has to change the ball's size by this factor (release
         /// over at the rim) before its size trend says which way it travels
         /// in depth: behind the shooter it shrinks all the way to the rim,
@@ -445,6 +498,26 @@ nonisolated struct ShotTracker: Sendable {
         var last: Double
         var count: Int
     }
+    /// The release's horizontal offset from the hoop's centre, rim widths
+    /// (see Tuning, "Heading").
+    private var releaseOffset: Double = 0
+    /// The shot ball's latest sighting; unlike `history`, kept however long
+    /// it has been gone (a ball above the frame for a second).
+    private var lastSighting: Sample?
+    /// The furthest the shot ball has come towards the hoop since the
+    /// release, rim widths (`closing`).
+    private var headway: Double = 0
+
+    /// A spot where ball boxes keep turning up (see Tuning, "Scenery").
+    private struct Fixture: Sendable {
+        /// Where it was first seen; never moved, so nothing creeping along
+        /// (a ball rolling slowly) stays one.
+        let box: CGRect
+        let first: Double
+        var last: Double
+        var sightings: Int
+    }
+    private var fixtures: [Fixture] = []
 
     /// Image aspect ratio (width / height). Converts width-normalised sizes
     /// into height-normalised units for vertical thresholds.
@@ -485,6 +558,7 @@ nonisolated struct ShotTracker: Sendable {
         reachedRim = false
         secondBallTime = -.infinity
         stillSpots = []
+        fixtures = []
     }
 
     // MARK: Per-frame update
@@ -492,6 +566,14 @@ nonisolated struct ShotTracker: Sendable {
     /// Feed one frame. `balls` are all ball candidates this frame (any order);
     /// `hoop` is the smoothed rim box, nil when no rim has been seen.
     mutating func update(balls: [CGRect], hoop liveHoop: CGRect?, time: Double) -> Event? {
+        // Scenery can't be the ball in flight (see Tuning, "Scenery"). Between
+        // shots it's still tracked like any ball, since it never rises by
+        // itself: on the gym clip, leaving it out there lost real shots
+        // whose ball was first seen already high (a far hoop, 27% of balls
+        // found in the full frame) and got the rise a start needs only
+        // through a link from scenery below.
+        let moving = balls.filter { !isFixture($0) }
+        noteFixtures(balls, time: time)
         // During a shot the rim is held where it was at release: the ball
         // passing through the net makes the detected box jump about, which
         // would move the make line mid-shot. The phone is on a stand, so the
@@ -500,7 +582,7 @@ nonisolated struct ShotTracker: Sendable {
 
         let rimUnitY = Double(hoop.width) * aspect           // rim diameter, height units
         let rimLine = Double(hoop.maxY) - 0.15 * Double(hoop.height)
-        let plausible = balls.filter { Double($0.width) <= tuning.maxBallToRim * Double(hoop.width) }
+        let plausible = moving.filter { Double($0.width) <= tuning.maxBallToRim * Double(hoop.width) }
 
         if case .idle = phase {
             associate(startable(balls, hoop: hoop), rimUnitY: rimUnitY, time: time)
@@ -509,9 +591,11 @@ nonisolated struct ShotTracker: Sendable {
             // Not something that stands still (Tuning, "Things that stand
             // still"). The shot ball's own boxes never make a still spot, so
             // the ball held for a moment at the set point stays followed.
-            let moving = plausible.filter { !isStill($0, hoop: hoop, time: time) }
-            if let picked = pick(from: moving, hoop: hoop, bounce: bounce, rimUnitY: rimUnitY, time: time) {
+            let notStill = plausible.filter { !isStill($0, hoop: hoop, time: time) }
+            if let picked = pick(from: notStill, hoop: hoop, bounce: bounce, rimUnitY: rimUnitY, time: time) {
                 history.append(Sample(box: picked.box, time: time))
+                lastSighting = history.last
+                headway = max(headway, closing(Double(picked.box.midX), hoop: hoop))
                 lastSeen = time
                 let m = measurement(picked.box, rimUnitY: rimUnitY)
                 filterAtPrevious = filter
@@ -537,7 +621,7 @@ nonisolated struct ShotTracker: Sendable {
         switch phase {
         case .idle:
             for track in candidates {
-                if let event = tryStart(track: track, rimLine: rimLine, rimUnitY: rimUnitY, time: time) {
+                if let event = tryStart(track: track, hoop: hoop, rimLine: rimLine, rimUnitY: rimUnitY, time: time) {
                     shotHoop = hoop
                     return event
                 }
@@ -588,6 +672,54 @@ nonisolated struct ShotTracker: Sendable {
         let pixelAspect = Double(box.width) * aspect / Double(box.height)
         return pixelAspect >= tuning.rimShapedAspect
             && Double(box.width) >= tuning.rimShapedMinWidth * Double(hoop.width)
+    }
+
+    /// Whether `box` sits on a spot where ball boxes have kept turning up
+    /// (see Tuning, "Scenery").
+    func isFixture(_ box: CGRect) -> Bool {
+        fixtures.contains { Self.isScenery($0, tuning) && sameFixtureSpot(box, $0.box) }
+    }
+
+    private static func isScenery(_ fixture: Fixture, _ tuning: Tuning) -> Bool {
+        fixture.sightings >= tuning.fixtureSightings && fixture.last - fixture.first >= tuning.fixtureSec
+    }
+
+    /// Same place and size, to within the box jitter of something that
+    /// isn't moving.
+    private func sameFixtureSpot(_ a: CGRect, _ b: CGRect) -> Bool {
+        let da = diameter(of: a), db = diameter(of: b)
+        guard da > 0, db > 0, max(da, db) <= 1.35 * min(da, db) else { return false }
+        let dx = Double(a.midX - b.midX) * aspect, dy = Double(a.midY - b.midY)
+        return (dx * dx + dy * dy).squareRoot() <= tuning.fixtureTolerance * max(da, db)
+    }
+
+    /// Counts this frame's boxes against the spots seen so far.
+    private mutating func noteFixtures(_ balls: [CGRect], time: Double) {
+        for box in balls {
+            if let k = fixtures.firstIndex(where: { sameFixtureSpot(box, $0.box) }) {
+                guard fixtures[k].last < time else { continue }
+                if !Self.isScenery(fixtures[k], tuning) && time - fixtures[k].last > tuning.fixtureGap {
+                    // Gone a while before it ever was scenery: start again.
+                    fixtures[k] = Fixture(box: box, first: time, last: time, sightings: 1)
+                } else {
+                    fixtures[k].last = time
+                    fixtures[k].sightings += 1
+                }
+            } else {
+                fixtures.append(Fixture(box: box, first: time, last: time, sightings: 1))
+            }
+        }
+        let tuning = tuning
+        fixtures.removeAll { fixture in
+            time - fixture.last > (Self.isScenery(fixture, tuning) ? tuning.fixtureMemory : tuning.fixtureGap)
+        }
+        // Every moving ball leaves a new spot each frame: keep the ones seen
+        // most, then the latest (a spot forming now over one already gone).
+        if fixtures.count > 48 {
+            fixtures = Array(fixtures.sorted {
+                ($0.sightings, $0.last, $0.first) > ($1.sightings, $1.last, $1.first)
+            }.prefix(48))
+        }
     }
 
     /// Between shots: extends each track with its nearest ball (closest pairs
@@ -708,7 +840,8 @@ nonisolated struct ShotTracker: Sendable {
 
     // MARK: Phases
 
-    private mutating func tryStart(track: [Sample], rimLine: Double, rimUnitY: Double, time: Double) -> Event? {
+    private mutating func tryStart(track: [Sample], hoop: CGRect, rimLine: Double, rimUnitY: Double,
+                                   time: Double) -> Event? {
         guard time >= cooldownUntil, let latest = track.last, latest.time == time else { return nil }
 
         // Walk back through the current rising run.
@@ -767,7 +900,7 @@ nonisolated struct ShotTracker: Sendable {
                               time: run[releaseIndex].time,
                               ballDiameter: Self.median(afterRelease))
         return begin(release, track: track, run: run, flight: run[releaseIndex...], pastApex: false,
-                     rimUnitY: rimUnitY, time: time)
+                     hoop: hoop, rimUnitY: rimUnitY, time: time)
     }
 
     /// Between shots: a ball first seen falling onto the hoop from well
@@ -801,19 +934,22 @@ nonisolated struct ShotTracker: Sendable {
         let release = Release(box: run[0].box, time: run[0].time,
                               ballDiameter: Self.median(Array(sizes.prefix(5))), seenRising: false)
         return begin(release, track: track, run: run, flight: run[...], pastApex: true,
-                     rimUnitY: rimUnitY, time: time)
+                     hoop: hoop, rimUnitY: rimUnitY, time: time)
     }
 
     /// Starts following `track` as the shot ball: `run` is the stretch of
     /// it that started the shot, `flight` the part of that in free flight.
     private mutating func begin(_ release: Release, track: [Sample], run: [Sample], flight: ArraySlice<Sample>,
-                                pastApex: Bool, rimUnitY: Double, time: Double) -> Event {
+                                pastApex: Bool, hoop: CGRect, rimUnitY: Double, time: Double) -> Event {
         phase = .inFlight(release)
         reachedApex = pastApex
         history = track
+        lastSighting = track.last
         candidates = []
         lastSeen = time
         startDiameter = Self.median(run.suffix(3).map { diameter(of: $0.box) })
+        releaseOffset = (Double(release.box.midX) - Double(hoop.midX)) / Double(hoop.width)
+        headway = flight.map { closing($0.x, hoop: hoop) }.max() ?? 0
         reachedRim = false
         (filter, looseFilter) = makeFilters(following: flight, rimUnitY: rimUnitY)
         shotStart = time
@@ -832,6 +968,27 @@ nonisolated struct ShotTracker: Sendable {
         let now = Self.median(since.prefix(5).map { diameter(of: $0.box) })
         return now >= tuning.towardLensGrowth * startDiameter
             && now >= tuning.towardLensMinSize * rimUnitY
+    }
+
+    /// How far a ball at image x `x` has come from the release towards the
+    /// hoop's centre, rim widths (negative: further out).
+    private func closing(_ x: Double, hoop: CGRect) -> Double {
+        let offset = (x - Double(hoop.midX)) / Double(hoop.width)
+        return (releaseOffset - offset) * (releaseOffset > 0 ? 1 : -1)
+    }
+
+    /// Before the ball first reached the rim: did it, at its closest, head
+    /// for the hoop? See Tuning, "Heading". At its closest: a shot off the
+    /// front rim comes back towards the camera, and from behind the shooter
+    /// drops past the rim line back on the release's side.
+    private func headedForHoop(x: Double, hoop: CGRect) -> Bool {
+        guard !reachedRim, hoop.width > 0 else { return true }
+        let gap = abs(releaseOffset), now = closing(x, hoop: hoop)
+        if max(headway, now) >= tuning.headingMinShare * gap { return true }
+        // Never came closer: released well out to one side, or released
+        // beside the column and now well beyond where it started.
+        return gap < tuning.headingMinOffset
+            && !(gap >= tuning.headingAwayMinOffset && now <= -tuning.headingMinOffset)
     }
 
     /// Lets go of a start that turned out not to be a shot: no call, no
@@ -853,12 +1010,13 @@ nonisolated struct ShotTracker: Sendable {
 
     private mutating func advanceFlight(release: Release, hoop: CGRect, rimLine: Double,
                                         rimUnitY: Double, time: Double) -> Event? {
-        if time - release.time > tuning.flightTimeout {
-            return finish(lostGuess(hoop: hoop, rimUnitY: rimUnitY), confidence: 0.3,
-                          release: release, arrival: nil, hoop: hoop, time: time)
-        }
-        if time - max(lastSeen, aboveFrameAt) > tuning.lostTimeout {
-            return finish(lostGuess(hoop: hoop, rimUnitY: rimUnitY), confidence: 0.35,
+        let timedOut = time - release.time > tuning.flightTimeout
+        if timedOut || time - max(lastSeen, aboveFrameAt) > tuning.lostTimeout {
+            if let last = lastSighting, !headedForHoop(x: last.x, hoop: hoop) {
+                dropShot()
+                return nil
+            }
+            return finish(lostGuess(hoop: hoop, rimUnitY: rimUnitY), confidence: timedOut ? 0.3 : 0.35,
                           release: release, arrival: nil, hoop: hoop, time: time)
         }
         guard history.count >= 2, let cur = history.last, cur.time == time else { return nil }
@@ -875,6 +1033,13 @@ nonisolated struct ShotTracker: Sendable {
         if offset <= tuning.columnHalfWidth {
             phase = .atRim(release, since: time, arrival: crossTime,
                            outsideRing: offset > throughRim(hoop))
+            return nil
+        }
+        // Back down beside the rim without ever heading for it: not a shot
+        // at this hoop. (Its size says nothing here: a ball off the board
+        // or rim may fly most of the way back to a close camera first.)
+        if !headedForHoop(x: crossX, hoop: hoop) {
+            dropShot()
             return nil
         }
         // Clear of the rim: an obvious miss when well outside, less sure when it grazed.
@@ -909,13 +1074,22 @@ nonisolated struct ShotTracker: Sendable {
                 phase = .atRim(release, since: since, arrival: arrival, outsideRing: false)
             }
             // Came down outside the ring and is past the rim: fell off its edge.
-            if outsideRing, cur.y < Double(hoop.minY) {
+            let offTheEdge = outsideRing && cur.y < Double(hoop.minY)
+            // Down through the rim's column in the picture, but far nearer
+            // the lens than the rim: it never was at the rim, so no call
+            // (before the edge rule: such a ball was on no rim's edge).
+            let outOfTheNet = cur.y < Double(hoop.minY) && offset <= tuning.columnHalfWidth + 0.15
+            if (outOfTheNet || offTheEdge || offset > 1.0) && farInFrontOfRim(hoop: hoop, arrival: arrival, time: time) {
+                dropShot()
+                return nil
+            }
+            if offTheEdge {
                 return finish(.miss, confidence: tuning.offRimEdgeConfidence, release: release,
                               arrival: arrival, hoop: hoop, time: time)
             }
             // Out the bottom of the net, still in the column. Sure only if
             // the ball's size says it was at the rim's depth.
-            if cur.y < Double(hoop.minY), offset <= tuning.columnHalfWidth + 0.15 {
+            if outOfTheNet {
                 let doubts = depthDoubts(release: release, hoop: hoop, arrival: arrival, time: time)
                 return finish(.make, confidence: doubts.isEmpty ? 0.95 : tuning.doubtfulMakeConfidence,
                               release: release, arrival: arrival, hoop: hoop, time: time, doubts: doubts)
@@ -929,6 +1103,10 @@ nonisolated struct ShotTracker: Sendable {
         // Nothing dramatic happened: it sat in the net (or the net hid it).
         // Unless it was last seen outside the ring.
         if time - since >= tuning.settleTime {
+            if farInFrontOfRim(hoop: hoop, arrival: arrival, time: time) {
+                dropShot()
+                return nil
+            }
             if outsideRing {
                 return finish(.miss, confidence: tuning.offRimEdgeConfidence, release: release,
                               arrival: arrival, hoop: hoop, time: time)
@@ -946,15 +1124,9 @@ nonisolated struct ShotTracker: Sendable {
     /// clear of the frame edge count: a box cut by the edge is smaller than
     /// the ball.
     private func depthDoubts(release: Release, hoop: CGRect, arrival: Double, time: Double) -> Doubts {
-        let whole = history.filter { Self.isInsideFrame($0.box) }
-        func size(from start: Double, to end: Double, atLeast count: Int) -> Double? {
-            let sizes = whole.filter { $0.time >= start && $0.time <= end }.map { sample in
-                min(Double(sample.box.width), Double(sample.box.height) / aspect)
-            }
-            return sizes.count >= count ? Self.median(sizes) : nil
-        }
+        let size = ballSize
         // From just before the crossing through the net.
-        guard let atRim = size(from: arrival - 0.15, to: time, atLeast: 1), atRim > 0 else { return [] }
+        guard let atRim = size(arrival - 0.15, time, 1), atRim > 0 else { return [] }
         var doubts: Doubts = []
         if atRim > tuning.ballToRimAtRim * tuning.inFrontOfRim * Double(hoop.width) {
             doubts.insert(.tooBigForRim)
@@ -962,8 +1134,8 @@ nonisolated struct ShotTracker: Sendable {
         // How the size was changing just before the crossing, against the
         // way the whole flight changed it.
         let trend = release.ballDiameter / atRim
-        if let near = size(from: arrival - 0.15, to: arrival + 0.05, atLeast: 2),
-           let earlier = size(from: arrival - 0.5, to: arrival - 0.2, atLeast: 2) {
+        if let near = size(arrival - 0.15, arrival + 0.05, 2),
+           let earlier = size(arrival - 0.5, arrival - 0.2, 2) {
             let growth = near / earlier
             let awayFromCamera = trend >= tuning.depthTrend          // camera behind the shooter
             let towardCamera = trend <= 1 / tuning.depthTrend        // camera behind the board
@@ -973,6 +1145,24 @@ nonisolated struct ShotTracker: Sendable {
             }
         }
         return doubts
+    }
+
+    /// The shot ball's median apparent diameter (image-width units) over
+    /// its sightings from `start` to `end`, nil with fewer than `count`.
+    /// The shorter side, since motion blur stretches the box along the
+    /// flight, and only boxes clear of the frame edge: a box cut by the edge
+    /// is smaller than the ball.
+    private func ballSize(_ start: Double, _ end: Double, _ count: Int) -> Double? {
+        let sizes = history.filter { $0.time >= start && $0.time <= end && Self.isInsideFrame($0.box) }
+            .map { min(Double($0.box.width), Double($0.box.height) / aspect) }
+        return sizes.count >= count ? Self.median(sizes) : nil
+    }
+
+    /// Whether the ball that came down past the rim line at `arrival` was
+    /// far too big to be at the rim's depth (Tuning.farInFrontOfRim).
+    private func farInFrontOfRim(hoop: CGRect, arrival: Double, time: Double) -> Bool {
+        guard let size = ballSize(arrival - 0.15, time, 1) else { return false }
+        return size >= tuning.farInFrontOfRim * tuning.ballToRimAtRim * Double(hoop.width)
     }
 
     /// During a shot: remembers when another ball was right next to the
