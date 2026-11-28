@@ -50,6 +50,13 @@ nonisolated struct HoopRectSmoother: Sendable {
     /// For this long after a hoop is chosen automatically, a clearly bigger
     /// one replaces it (see `isSearching`).
     let searchSec: Double
+    /// See HoopTrack.CV.hoopShotVote: until a tap or the shots settle it,
+    /// the hoop the shots come down at is the one held.
+    let shotVote: Bool
+    let voteLead: Int
+    let confirmShots: Int
+    /// Image width / height, for the vote's trackers.
+    let aspect: Double
 
     private(set) var state: State = .looking
     private(set) var smoothedRect: CGRect?
@@ -95,6 +102,30 @@ nonisolated struct HoopRectSmoother: Sendable {
         var hits: Int
     }
     private var settling: [Settling] = []
+
+    /// A hoop in view with a tracker of its own, calling every shot as if
+    /// this were the hoop held (see `vote`).
+    private struct Target: Sendable {
+        var rect: CGRect
+        var lastSeen: Double
+        var tracker: ShotTracker
+        /// Shots that came down at it (Outcome.cameDownAtRim).
+        var arrivals = 0
+        /// The ball's first box in the shot it's following, if any: which
+        /// way the ball has gone since (`voteShot`).
+        var flightFrom: CGRect?
+    }
+    private var targets: [Target] = []
+    /// Shots have come down at the held hoop, clearly more than elsewhere:
+    /// the vote is over until another hoop is chosen.
+    private(set) var confirmedByShots = false
+    /// `voteShot` only while the ball is no bigger than this many times a
+    /// ball at that hoop's depth: at least two thirds of the way out to it.
+    private static let voteCropScale = 1.5
+    /// A hoop out of view this long loses its tracker and its count. A
+    /// crop around the held hoop's shot hides the others for a second or
+    /// two; the phone is on a stand, so a hoop out of view is still there.
+    private static let targetHoldSec = 10.0
     /// A weak box gone for longer than this starts settling again. Tiled
     /// search shows a given tile every sixth frame, so a rim inside one
     /// tile is seen ~10 times a second at 60 fps.
@@ -114,7 +145,11 @@ nonisolated struct HoopRectSmoother: Sendable {
          weakConfidence: Double = Double(HoopTrack.CV.hoopCandidateConfidence),
          weakSettleSec: Double = HoopTrack.CV.hoopSettleSec,
          homeSec: Double = HoopTrack.CV.hoopHomeSec,
-         searchSec: Double = HoopTrack.CV.hoopSearchSec) {
+         searchSec: Double = HoopTrack.CV.hoopSearchSec,
+         shotVote: Bool = HoopTrack.CV.hoopShotVote,
+         voteLead: Int = HoopTrack.CV.hoopVoteLead,
+         confirmShots: Int = HoopTrack.CV.hoopConfirmShots,
+         aspect: Double = 16.0 / 9.0) {
         self.alpha = alpha
         self.lostTimeoutSec = lostTimeoutSec
         self.strongConfidence = strongConfidence
@@ -122,6 +157,10 @@ nonisolated struct HoopRectSmoother: Sendable {
         self.weakSettleSec = weakSettleSec
         self.homeSec = homeSec
         self.searchSec = searchSec
+        self.shotVote = shotVote
+        self.voteLead = voteLead
+        self.confirmShots = confirmShots
+        self.aspect = aspect
     }
 
     /// Other hoops in view (not the one tracked), for the player to tap if
@@ -144,8 +183,11 @@ nonisolated struct HoopRectSmoother: Sendable {
     /// - while tracking, a box overlapping it, however weak;
     /// - once lost, a box where it was; else the biggest hoop that wasn't
     ///   in view while tracking (the phone moved), or after `homeSec` any
-    ///   other hoop — never, if the player chose this one.
-    mutating func observe(_ candidates: [Candidate], at timestamp: Double) {
+    ///   other hoop — never, if the player chose this one;
+    /// - whichever hoop the shots come down at (`vote`), until the player
+    ///   taps one or the shots confirm the one held.
+    /// `balls` are the frame's ball boxes, as the shot tracker gets them.
+    mutating func observe(_ candidates: [Candidate], balls: [CGRect] = [], at timestamp: Double) {
         skipGap(before: timestamp)
         let valid = candidates.filter { $0.rect.width > 0 && $0.rect.height > 0 && $0.confidence >= weakConfidence }
         let accepted = settle(valid, at: timestamp)
@@ -164,6 +206,7 @@ nonisolated struct HoopRectSmoother: Sendable {
                 knownOthers.append(current)
                 smoothedRect = bigger
                 lastSeenTimestamp = timestamp
+                startVote()
             } else if let rect = choose(from: valid.map(\.rect)) {
                 update(basketRect: rect, timestamp: timestamp)
             } else {
@@ -190,8 +233,130 @@ nonisolated struct HoopRectSmoother: Sendable {
         case .looking:
             if let rect = Self.biggest(accepted) { choose(rect, at: timestamp) }
         }
+        vote(balls, at: timestamp)
         if state == .tracking { lostSince = nil }
         updateOthers(accepted, at: timestamp)
+    }
+
+    // MARK: - Which hoop the shots go to
+
+    /// The biggest hoop is usually the one being shot at, but not always:
+    /// with the phone under one basket and the player shooting at the far
+    /// one, the near basket is the biggest and no shot ever comes down at
+    /// it. So until the player taps a hoop, every hoop in view (seen on a
+    /// few frames) gets a ShotTracker of its own, fed the same balls, and
+    /// each counts the shots that came down at it (Outcome.cameDownAtRim):
+    /// through its rim height within 1.5 rim widths of its centre, with the
+    /// ball no bigger than one at its depth. That's the tracker's own idea
+    /// of a shot, measured in that hoop's rim widths, so it holds near or
+    /// far. A shot at one hoop crosses another's rim height well to one
+    /// side (or never rises to it), and a ball between the camera and a far
+    /// hoop is too big to be at it, so neither counts there.
+    /// - another hoop with `voteLead` more shots than the held one takes
+    ///   over (and isn't provisional: a bigger hoop can't take it back);
+    /// - `confirmShots` at the held hoop, `voteLead` more than at any other,
+    ///   end the vote: the held hoop stays, as a tapped one would (until
+    ///   it's lost and another chosen, which starts a new vote).
+    private mutating func vote(_ balls: [CGRect], at t: Double) {
+        guard shotVote, preferredRect == nil, !confirmedByShots, state != .looking,
+              let held = smoothedRect else {
+            targets = []
+            return
+        }
+        // Two hoops never overlap in the picture: a box touching the held
+        // one is the same hoop boxed another way (ring only, ring and net).
+        let watched = [held] + recentOthers.filter { $0.sightings >= Self.takeoverSightings && !$0.rect.intersects(held) }
+            .map(\.rect)
+        for hoop in watched {
+            if let i = targets.firstIndex(where: { Self.overlap($0.rect, hoop) >= 0.3 }) {
+                targets[i].rect = hoop
+                targets[i].lastSeen = t
+            } else {
+                targets.append(Target(rect: hoop, lastSeen: t, tracker: ShotTracker(aspect: aspect)))
+            }
+        }
+        targets.removeAll { t - $0.lastSeen > Self.targetHoldSec }
+        for i in targets.indices {
+            if case .resolved(let outcome)? = targets[i].tracker.update(balls: balls, hoop: targets[i].rect, time: t),
+               outcome.cameDownAtRim {
+                targets[i].arrivals += 1
+                lastCounted = outcome
+            }
+            let ball = targets[i].tracker.shotBallBox
+            targets[i].flightFrom = ball == nil ? nil : (targets[i].flightFrom ?? ball)
+        }
+
+        let heldIndex = targets.firstIndex { Self.overlap($0.rect, held) >= 0.3 }
+        let heldShots = heldIndex.map { targets[$0].arrivals } ?? 0
+        let rival = targets.indices.filter { $0 != heldIndex && !targets[$0].rect.intersects(held) }
+            .max { targets[$0].arrivals < targets[$1].arrivals }
+        let rivalShots = rival.map { targets[$0].arrivals } ?? 0
+        if let rival, rivalShots >= heldShots + voteLead {
+            // The shots go there. Snap, as for any new hoop; the one held
+            // is still in view, an other hoop now.
+            let rect = targets[rival].rect
+            recentOthers.append(Seen(rect: held, lastSeen: t))
+            knownOthers.append(held)
+            smoothedRect = rect
+            state = .tracking
+            lastSeenTimestamp = t
+            lostSince = nil
+            provisionalUntil = nil
+        } else if heldShots >= confirmShots, heldShots >= rivalShots + voteLead {
+            confirmedByShots = true
+            targets = []
+        }
+    }
+
+    /// The last shot the vote counted (for traces).
+    private(set) var lastCounted: ShotTracker.Outcome?
+
+    /// The vote so far: each hoop watched and the shots that came down at it.
+    var shotCounts: [(rect: CGRect, shots: Int)] { targets.map { ($0.rect, $0.arrivals) } }
+
+    /// While the vote is open, a shot in flight at a hoop other than the one
+    /// held: the nearest such hoop the ball is moving toward, and the ball.
+    /// In the full frame a ball near a far rim is ~10 px and mostly missed,
+    /// so the vote would only ever see the start of a shot there; CVPipeline
+    /// crops around this on every other frame, as it crops around the held
+    /// hoop for that hoop's shots (the frames between keep the held hoop in
+    /// view). One ball rises past the height of several hoops, so several
+    /// trackers follow it; a crop around all of them rarely fits the frame,
+    /// and one around a hoop the ball is leaving loses it. A ball on its way
+    /// sideways passes over the nearest hoop ahead of it before any further
+    /// one, and comes down at the first it was shot at.
+    var voteShot: (hoop: CGRect, ball: CGRect)? {
+        guard let held = smoothedRect else { return nil }
+        let shots = targets.filter { Self.overlap($0.rect, held) < 0.3 }.compactMap { target -> (hoop: CGRect, ball: CGRect, ahead: Bool)? in
+            guard let ball = target.tracker.shotBallBox, let from = target.flightFrom else { return nil }
+            let hoop = target.tracker.lockedHoop ?? target.rect
+            // Only once the ball is out by that hoop (no bigger than 1.5×
+            // a ball at its depth): that's where it's too small to see in
+            // the full frame. A pass or a dribble near the camera crosses a
+            // far hoop's picture at 2–4× that size, and a crop there only
+            // gives the held hoop's tracker a better look at it.
+            let atRimWidth = Double(hoop.width) * ShotTracker.Tuning().ballToRimAtRim
+            guard min(Double(ball.width), Double(ball.height) / aspect) <= Self.voteCropScale * atRimWidth else { return nil }
+            // Sideways since the shot started, in ball widths: under one,
+            // it's going straight up (or away), and any hoop may be ahead.
+            let moved = Double(ball.midX - from.midX)
+            let toHoop = Double(hoop.midX - ball.midX)
+            let ahead = abs(moved) < Double(max(ball.width, from.width)) || moved * toHoop >= 0
+                || abs(toHoop) <= Double(hoop.width)
+            return (hoop, ball, ahead)
+        }.filter(\.ahead)
+        func gap(_ shot: (hoop: CGRect, ball: CGRect, ahead: Bool)) -> Double {
+            let dx = Double(shot.hoop.midX - shot.ball.midX) * aspect, dy = Double(shot.hoop.midY - shot.ball.midY)
+            return dx * dx + dy * dy
+        }
+        return shots.min { gap($0) < gap($1) }.map { ($0.hoop, $0.ball) }
+    }
+
+    /// A new hoop was chosen automatically: count its shots from scratch.
+    private mutating func startVote() {
+        targets = []
+        confirmedByShots = false
+        lastCounted = nil
     }
 
     /// The player tapped this hoop: track it from now on.
@@ -204,6 +369,7 @@ nonisolated struct HoopRectSmoother: Sendable {
         lostSince = nil
         provisionalUntil = nil
         settling = []
+        targets = []
         recentOthers.removeAll { Self.overlap($0.rect, rect) >= 0.2 }
         knownOthers.removeAll { Self.overlap($0, rect) >= 0.2 }
     }
@@ -217,6 +383,7 @@ nonisolated struct HoopRectSmoother: Sendable {
     private mutating func choose(_ rect: CGRect, at timestamp: Double) {
         update(basketRect: rect, timestamp: timestamp)
         provisionalUntil = timestamp + searchSec
+        startVote()
     }
 
     /// After a gap in the frames, moves every clock on by the gap, so a
@@ -229,6 +396,7 @@ nonisolated struct HoopRectSmoother: Sendable {
         lostSince = lostSince.map { $0 + gap }
         provisionalUntil = provisionalUntil.map { $0 + gap }
         for i in recentOthers.indices { recentOthers[i].lastSeen += gap }
+        for i in targets.indices { targets[i].lastSeen += gap }
     }
 
     /// The boxes that count as hoops this frame: the strong ones, and weak
@@ -328,6 +496,7 @@ nonisolated struct HoopRectSmoother: Sendable {
         settling = []
         recentOthers = []
         knownOthers = []
+        startVote()
     }
 
     /// Which of this frame's hoop detections is the one being tracked.

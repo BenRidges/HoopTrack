@@ -317,7 +317,7 @@ struct Report {
         for (i, entry) in sorted.enumerated() where i < trace.frames.count {
             _ = hoopEvents.apply(entry, to: &smoother)
             let top = Array(ShotReplay.hoopCandidates(in: entry).prefix(1))
-            smoother.observe(top, at: entry.timestampSec)
+            smoother.observe(top, balls: ShotReplay.balls(in: entry), at: entry.timestampSec)
             let topOnly = smoother.state == .looking ? nil : smoother.smoothedRect
             switch (topOnly, trace.frames[i].hoop) {
             case (nil, nil): break

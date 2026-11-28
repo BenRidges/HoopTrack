@@ -60,6 +60,21 @@ nonisolated enum HoopTrack {
         /// scoring as a hoop in a zoomed tile) takes over. Long enough for
         /// several rounds of tiles even when detection is halved for heat.
         static let hoopSearchSec: Double = 1.0
+        /// Until the player taps a hoop or shots confirm the one held, every
+        /// hoop in view gets a tracker of its own, and the shots that come
+        /// down at each are counted (HoopRectSmoother's shot vote). The
+        /// biggest hoop isn't always the one being shot at: with the phone
+        /// under one basket, shooting at the far one (Ben's gym, Nov 2026),
+        /// only a tap fixed it.
+        static let hoopShotVote = true
+        /// Another hoop takes over once this many more shots have come
+        /// down at it than at the one held. One shot can be a rebound
+        /// thrown up or a stray ball from the next court; two in a row
+        /// before any at the held hoop is somebody shooting there.
+        static let hoopVoteLead = 2
+        /// This many shots at the held hoop, `hoopVoteLead` more than at
+        /// any other, end the vote: the held hoop is the player's.
+        static let hoopConfirmShots = 3
         /// While no hoop is held, or the choice is provisional, alternate
         /// full frames with zoomed tiles (DetectionRegion.searchTile): twice
         /// the pixels per rim. Near rims in Ben's gym went from passing 0.45
@@ -67,7 +82,9 @@ nonisolated enum HoopTrack {
         static let tiledHoopSearch = true
         /// Between shots, once the hoop is held, every other frame is the
         /// zoomed tile holding the hoop, while every ball in play is well
-        /// inside it (DetectionRegion.idleTile, BallsInPlay). A far shot's
+        /// inside it (DetectionRegion.idleTile, ShotTracker.ballsInPlay,
+        /// BallsInPlay), and while the hoop vote follows no shot elsewhere
+        /// (the frames between its crops are full frames). A far shot's
         /// ball near rim height is ~20 px wide at 720p; on Ben's gym clip the
         /// full frame found it in ~27% of frames before a shot and the tile in
         /// ~55%. Without the guard (tile on every other frame whatever the

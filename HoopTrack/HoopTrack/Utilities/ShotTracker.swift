@@ -60,6 +60,31 @@ nonisolated struct ShotTracker: Sendable {
         /// What argued against the call although the picture looked clean.
         /// The net check (ShotEvidence.fuse) weighs these.
         var doubts: Doubts = []
+        /// Where the ball last dropped through rim height, in rim widths
+        /// from the rim's centre; nil if it never did (lost, timed out).
+        var rimOffset: Double? = nil
+        /// The ball's apparent size there (its shorter side) over that of a
+        /// ball at the rim's depth (Tuning.ballToRimAtRim): 1 at the rim,
+        /// more when the ball is nearer the camera than the rim.
+        var rimBallScale: Double? = nil
+
+        /// The ball dropped through rim height within `nearRimOffset` of its
+        /// centre (a make, a rim-out, a miss off the rim). A shot at another
+        /// hoop crosses this one's height several rim widths away, since
+        /// hoops are metres apart (HoopRectSmoother's shot vote).
+        var cameNearRim: Bool { rimArrivalTime != nil && (rimOffset ?? .infinity) <= Self.nearRimOffset }
+        /// …and at the rim's depth: came down at this hoop. A ball held or
+        /// dribbled between the camera and a far hoop can cross its picture,
+        /// but is far bigger than a ball there.
+        var cameDownAtRim: Bool { cameNearRim && (rimBallScale ?? 0) <= Self.atRimScale }
+        /// Rim widths from the rim's centre: the ring and a rim width
+        /// either side of it, where a ball aimed at it and missed comes down.
+        static let nearRimOffset = 1.5
+        /// A ball at most this much bigger than one at the rim's depth may be
+        /// there: the shipped detector's boxes put real arrivals at 0.6–1.15
+        /// (Ben's gym, Nov 2026), and 1.25 is a ball at least 20% nearer the
+        /// camera than the rim (2 m in front of a rim 10 m away).
+        static let atRimScale = 1.25
     }
 
     /// Evidence against a call that the 2D picture alone would have made.
@@ -491,6 +516,10 @@ nonisolated struct ShotTracker: Sendable {
     /// `comingAtTheLens`.
     private var startDiameter: Double = 0
     private var reachedRim = false
+    /// Where the shot ball last dropped through rim height, and its size
+    /// there (Outcome.rimOffset, rimBallScale).
+    private var crossingOffset: Double?
+    private var crossingSize: Double?
     /// Last time another ball was right next to the shot ball.
     private var secondBallTime: Double = -.infinity
     /// Places where a ball box keeps turning up without moving (see
@@ -572,6 +601,8 @@ nonisolated struct ShotTracker: Sendable {
         aboveFrameAt = -.infinity
         shotHoop = nil
         reachedRim = false
+        crossingOffset = nil
+        crossingSize = nil
         secondBallTime = -.infinity
         stillSpots = []
     }
@@ -919,6 +950,8 @@ nonisolated struct ShotTracker: Sendable {
         releaseOffset = (Double(release.box.midX) - Double(hoop.midX)) / Double(hoop.width)
         headway = flight.map { closing($0.x, hoop: hoop) }.max() ?? 0
         reachedRim = false
+        crossingOffset = nil
+        crossingSize = nil
         (filter, looseFilter) = makeFilters(following: flight, rimUnitY: rimUnitY)
         shotStart = time
         return .started(release)
@@ -997,6 +1030,8 @@ nonisolated struct ShotTracker: Sendable {
         // Dropped through rim height — where?
         let (crossX, crossTime) = rimCrossing(from: prev, to: cur, rimLine: rimLine, rimUnitY: rimUnitY)
         let offset = abs(crossX - Double(hoop.midX)) / Double(hoop.width)
+        crossingOffset = offset
+        crossingSize = (diameter(of: prev.box) + diameter(of: cur.box)) / 2 / aspect   // width units
 
         if offset <= tuning.columnHalfWidth {
             phase = .atRim(release, since: time, arrival: crossTime,
@@ -1451,8 +1486,14 @@ nonisolated struct ShotTracker: Sendable {
             confidence = min(confidence, tuning.secondBallConfidence)
         }
         secondBallTime = -.infinity
+        let offset = crossingOffset, size = crossingSize
+        crossingOffset = nil
+        crossingSize = nil
+        let crossed = arrival != nil
+        let scale = size.map { $0 / (Double(hoop.width) * tuning.ballToRimAtRim) }
         return .resolved(Outcome(result: result, confidence: confidence, release: release,
-                                 rimArrivalTime: arrival, hoop: hoop, lastSeenTime: seen, doubts: doubts))
+                                 rimArrivalTime: arrival, hoop: hoop, lastSeenTime: seen, doubts: doubts,
+                                 rimOffset: crossed ? offset : nil, rimBallScale: crossed ? scale : nil))
     }
 
     /// Upward speed (height units/s) at index `i`, smoothed over two steps.

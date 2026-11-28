@@ -74,7 +74,8 @@ nonisolated enum ShotReplay {
                 break
             }
             // CourtCalibrationService.updateBaskets, from the same candidates.
-            smoother.observe(hoopCandidates(in: entry), at: t)
+            let frameBalls = balls(in: entry)
+            smoother.observe(hoopCandidates(in: entry), balls: frameBalls, at: t)
             let hoop = smoother.state == .looking ? nil : smoother.smoothedRect
 
             // The app clears its meter on any frame without a net sample.
@@ -84,7 +85,7 @@ nonisolated enum ShotReplay {
                 meter.reset()
             }
 
-            switch tracker.update(balls: balls(in: entry), hoop: hoop, time: t) {
+            switch tracker.update(balls: frameBalls, hoop: hoop, time: t) {
             case .started:
                 if let call = check.flush(meter: meter) { add(call) }
             case .resolved(let outcome):

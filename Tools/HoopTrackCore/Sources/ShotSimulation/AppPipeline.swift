@@ -47,6 +47,8 @@ struct AppPipeline {
     private var check = NetCheck<Void>()
     /// CVPipeline.searchIndex: frames detected while the hoop is being chosen.
     private var searchIndex = 0
+    /// CVPipeline.voteIndex: frames while the hoop vote follows a shot.
+    private var voteIndex = 0
     let frameWidth: Double
     let frameHeight: Double
     /// HoopTrack.CV.tiledHoopSearch / focusDuringShots, switchable to
@@ -54,6 +56,8 @@ struct AppPipeline {
     let tiledSearch: Bool
     let focusDuringShots: Bool
     let idleRegion: IdleRegion
+    /// Crop around the hoop vote's shots (CVPipeline does with focusDuringShots).
+    let voteCrop: Bool
     /// CVPipeline.idleIndex and inPlay.
     private var idleIndex = 0
     private var inPlay = BallsInPlay()
@@ -67,7 +71,7 @@ struct AppPipeline {
          smoother: HoopRectSmoother = HoopRectSmoother(),
          tiledSearch: Bool = HoopTrack.CV.tiledHoopSearch,
          focusDuringShots: Bool = HoopTrack.CV.focusDuringShots,
-         idleRegion: IdleRegion = .app) {
+         idleRegion: IdleRegion = .app, voteCrop: Bool = true) {
         tracker = ShotTracker(aspect: aspect)
         self.frameWidth = frameWidth
         self.frameHeight = frameHeight
@@ -75,6 +79,7 @@ struct AppPipeline {
         self.tiledSearch = tiledSearch
         self.focusDuringShots = focusDuringShots
         self.idleRegion = idleRegion
+        self.voteCrop = voteCrop
     }
 
     /// The hoop as CourtCalibrationService reports it (last-known while lost).
@@ -82,6 +87,9 @@ struct AppPipeline {
     var hoopState: HoopRectSmoother.State { smoother.state }
     /// The other hoops the app would offer as tap targets.
     var otherHoops: [CGRect] { smoother.others }
+    /// HoopRectSmoother's shot vote so far.
+    var shotCounts: [(rect: CGRect, shots: Int)] { smoother.shotCounts }
+    var hoopConfirmedByShots: Bool { smoother.confirmedByShots }
 
     /// CVPipeline.preferHoop: the player tapped this hoop.
     mutating func preferHoop(_ rect: CGRect) {
@@ -91,12 +99,22 @@ struct AppPipeline {
         pendingPick = rect
     }
 
-    /// CVPipeline.focusRegion: a crop while a shot is in flight; while the
-    /// hoop is being chosen, a search tile on every other frame; between
-    /// shots, per `idleRegion`.
+    /// CVPipeline.focusRegion: a crop while a shot is in flight; on every
+    /// other frame, a crop around a shot the hoop vote follows at another
+    /// hoop; while the hoop is being chosen, a search tile on every other
+    /// frame; between shots, per `idleRegion`.
     mutating func region() -> CGRect? {
         if focusDuringShots, let ball = tracker.shotBallBox, let hoop = calibratedHoop {
             return DetectionRegion.around(hoop: hoop, ball: ball, frameWidth: frameWidth, frameHeight: frameHeight)
+        }
+        // A shot the hoop vote follows at another hoop.
+        let voteShot = focusDuringShots && voteCrop ? smoother.voteShot : nil
+        if let shot = voteShot {
+            voteIndex &+= 1
+            if voteIndex % 2 == 1,
+               let crop = DetectionRegion.around(hoop: shot.hoop, ball: shot.ball, frameWidth: frameWidth, frameHeight: frameHeight) {
+                return crop
+            }
         }
         if tiledSearch, smoother.isSearching {
             searchIndex &+= 1
@@ -104,8 +122,9 @@ struct AppPipeline {
         }
         guard let hoop = calibratedHoop else { return nil }
         if idleRegion == .guarded {
-            // As CVPipeline: only with the hoop held, and never mid-shot.
-            guard !smoother.isSearching, !tracker.isTrackingShot else { return nil }
+            // As CVPipeline: only with the hoop held, never mid-shot, not on
+            // the frames between the vote's crops.
+            guard voteShot == nil, !smoother.isSearching, !tracker.isTrackingShot else { return nil }
             idleIndex &+= 1
             return DetectionRegion.idleTile(frame: idleIndex, hoop: hoop, balls: inPlay.balls,
                                             frameWidth: frameWidth, frameHeight: frameHeight)
@@ -137,13 +156,15 @@ struct AppPipeline {
                           luma: ([CGPoint]) -> [UInt8]?) -> DetectionLogEntry {
         lastTime = time
         // CourtCalibrationService.updateBaskets
-        smoother.observe(scene.baskets.map { .init(rect: $0.box.cgRect, confidence: $0.confidence) }, at: time)
+        let balls = scene.balls.map { $0.box.cgRect }
+        smoother.observe(scene.baskets.map { .init(rect: $0.box.cgRect, confidence: $0.confidence) },
+                         balls: balls, at: time)
 
         // watchNet (before the tracker, as in the app)
         let points = net.aim(at: netHoop, aspect: tracker.aspect)
         let activity = net.observe(points.isEmpty ? nil : luma(points), at: time)
 
-        let event = tracker.update(balls: scene.balls.map { $0.box.cgRect }, hoop: calibratedHoop, time: time)
+        let event = tracker.update(balls: balls, hoop: calibratedHoop, time: time)
         inPlay.update(tracker.ballsInPlay, at: time, aspect: tracker.aspect)
         var calls: [NetCheck<Void>.Call] = []
         switch event {

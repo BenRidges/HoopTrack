@@ -132,6 +132,8 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
     /// DetectionRegion.idleTile, and the balls that tile has to hold.
     nonisolated(unsafe) private var idleIndex = 0
     nonisolated(unsafe) private var inPlay = BallsInPlay()
+    /// Frames detected while the hoop vote follows a shot at another hoop.
+    nonisolated(unsafe) private var voteIndex = 0
     nonisolated(unsafe) private var lastFrameTime: Double = 0
     nonisolated(unsafe) private var lastOtherHoops: [CGRect] = []
     nonisolated(unsafe) private var lastOtherHoopsPublish: Double = 0
@@ -282,7 +284,8 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
         let now = CMTimeGetSeconds(scene.frameTimestamp)
 
         lastFrameTime = now
-        calibration.updateBaskets(scene.baskets, timestamp: scene.frameTimestamp)
+        let balls = scene.balls.map(\.boundingBox)
+        calibration.updateBaskets(scene.baskets, balls: balls, timestamp: scene.frameTimestamp)
         publishHoop(now: now)
         publishOtherHoops(now: now)
         publishBall(scene.ball?.boundingBox, now: now)
@@ -291,7 +294,7 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
         // still be on the rim the shot was judged against.
         let netActivity = watchNet(buffer, now: now)
 
-        let event = tracker.update(balls: scene.balls.map(\.boundingBox),
+        let event = tracker.update(balls: balls,
                                    hoop: calibration.state.hoopRect,
                                    time: now)
         inPlay.update(tracker.ballsInPlay, at: now, aspect: tracker.aspect)
@@ -374,25 +377,40 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
     }
 
     /// A crop around the hoop and the shot ball while a shot is in flight.
-    /// While the hoop is still being chosen (none held, or one chosen a
+    /// While the shots still decide which hoop is held, every other frame of
+    /// a shot flying at another hoop is a crop around that hoop and its ball
+    /// (CourtCalibrationService.voteShot), so the vote sees where it comes
+    /// down. While the hoop is still being chosen (none held, or one chosen a
     /// moment ago: CourtCalibrationService.isSearching), every other frame is
     /// a zoomed tile of the search (DetectionRegion.searchTile): a near rim
     /// seen from low or to one side often only scores as a hoop with the
     /// extra pixels. Between shots with the hoop held, every other frame is
     /// the tile holding the hoop while every ball in play is well inside it
-    /// (DetectionRegion.idleTile); otherwise nil (full frame), so a new
-    /// release anywhere is still seen. AppPipeline.region mirrors this.
+    /// (DetectionRegion.idleTile), unless the vote is following a shot (the
+    /// frames between its crops are full frames). Otherwise nil (full
+    /// frame), so a new release anywhere is still seen. AppPipeline.region
+    /// mirrors this.
     private func focusRegion(for buffer: CMSampleBuffer) -> CGRect? {
         guard let pixels = CMSampleBufferGetImageBuffer(buffer) else { return nil }
         let width = Double(CVPixelBufferGetWidth(pixels)), height = Double(CVPixelBufferGetHeight(pixels))
         if HoopTrack.CV.focusDuringShots, let ball = tracker.shotBallBox, let hoop = calibration.state.hoopRect {
             return DetectionRegion.around(hoop: hoop, ball: ball, frameWidth: width, frameHeight: height)
         }
+        // A shot the hoop vote follows at another hoop.
+        let voteShot = HoopTrack.CV.focusDuringShots ? calibration.voteShot : nil
+        if let shot = voteShot {
+            voteIndex &+= 1
+            if voteIndex % 2 == 1,
+               let crop = DetectionRegion.around(hoop: shot.hoop, ball: shot.ball, frameWidth: width, frameHeight: height) {
+                return crop
+            }
+        }
         if HoopTrack.CV.tiledHoopSearch, calibration.isSearching {
             searchIndex &+= 1
             return DetectionRegion.searchTile(frame: searchIndex, frameWidth: width, frameHeight: height)
         }
-        guard HoopTrack.CV.idleHoopTile, !calibration.isSearching, !tracker.isTrackingShot,
+        guard HoopTrack.CV.idleHoopTile, voteShot == nil,
+              !calibration.isSearching, !tracker.isTrackingShot,
               let hoop = calibration.state.hoopRect else { return nil }
         idleIndex &+= 1
         return DetectionRegion.idleTile(frame: idleIndex, hoop: hoop, balls: inPlay.balls,

@@ -57,9 +57,10 @@ enum Simulator {
 
     /// Runs `scenario` with `shots` shots (non-shot streams: shots ×
     /// `secondsPerShot` seconds of footage).
-    static func run(_ scenario: Scenario, shots: Int, seed: UInt64, idleRegion: IdleRegion = .app) -> SimulationRun {
+    static func run(_ scenario: Scenario, shots: Int, seed: UInt64, idleRegion: IdleRegion = .app,
+                    voteCrop: Bool = true) -> SimulationRun {
         var run = SimulationRun(scenario: scenario, seed: seed)
-        var pipeline = AppPipeline(idleRegion: idleRegion)
+        var pipeline = AppPipeline(idleRegion: idleRegion, voteCrop: voteCrop)
         var lumaRng = SimRNG.stream(seed, "\(scenario.name)/luma")
         var dropRng = SimRNG.stream(seed, "\(scenario.name)/drops")
         let duration = Double(shots) * scenario.secondsPerShot
