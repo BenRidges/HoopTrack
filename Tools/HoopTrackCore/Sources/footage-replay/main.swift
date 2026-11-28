@@ -16,6 +16,7 @@
 //   swift run footage-replay VIEWS.jsonl OUT_DIR [--meta META.json] [--labels LABELS.csv]
 //                            [--segment NAME ...] [--old-app] [--no-tiles] [--no-weak]
 //                            [--no-provisional] [--no-crop] [--idle full|hoop-tile|alternate|cycle]
+//                            [--tap SEGMENT=x,y ...]
 //
 // VIEWS.jsonl: one line per frame, in time order:
 //   {"t": seconds, "s": "segment", "f": [[cls, conf, x, y, w, h], ...], "t0": [...], ...}
@@ -66,6 +67,14 @@ let noWeak = flag("--no-weak") || oldApp
 let noProvisional = flag("--no-provisional") || oldApp
 let noCrop = flag("--no-crop")
 let idleRegion = option("--idle").flatMap(IdleRegion.init(rawValue:)) ?? .full
+/// --tap SEGMENT=x,y: the player taps the other-hoop bracket at this point
+/// (Vision-normalised) as soon as the app offers one there.
+var taps: [String: CGPoint] = [:]
+for spec in options("--tap") {
+    let parts = spec.split(separator: "=", maxSplits: 1)
+    let xy = parts.count == 2 ? parts[1].split(separator: ",").compactMap { Double($0) } : []
+    if xy.count == 2 { taps[String(parts[0])] = CGPoint(x: xy[0], y: xy[1]) }
+}
 guard args.count == 2 else {
     FileHandle.standardError.write(Data("usage: footage-replay VIEWS.jsonl OUT_DIR [--meta M] [--labels L] [--segment S ...] [--old-app] [--no-tiles] [--no-weak] [--no-provisional] [--no-crop]\n".utf8))
     exit(2)
@@ -193,7 +202,13 @@ for name in order {
     var pipeline = makePipeline()
     var log = ""
     var entries: [DetectionLogEntry] = []
+    var tap = taps[name]
     for frame in seg {
+        if let point = tap, let target = pipeline.otherHoops.first(where: { $0.insetBy(dx: -0.01, dy: -0.01).contains(point) }) {
+            pipeline.preferHoop(target)
+            print("\(name): tapped the hoop at \(fmt(target.midX, 3)),\(fmt(target.midY, 3)) at \(fmt(frame.t, 2)) s")
+            tap = nil
+        }
         let region = pipeline.region()
         let (list, view) = boxes(for: region, in: frame)
         viewCounts[view, default: 0] += 1

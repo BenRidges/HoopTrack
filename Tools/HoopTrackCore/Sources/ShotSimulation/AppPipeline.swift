@@ -48,6 +48,9 @@ struct AppPipeline {
     let focusDuringShots: Bool
     let idleRegion: IdleRegion
     private var idleIndex = 0
+    /// A pick to log on the next frame (CVPipeline.logHoopPick).
+    private var pendingPick: CGRect?
+    private var lastTime: Double?
     /// Calls as the app would have published them (after the net check).
     private(set) var published: [ShotReplay.Call] = []
 
@@ -68,6 +71,15 @@ struct AppPipeline {
     /// The hoop as CourtCalibrationService reports it (last-known while lost).
     var calibratedHoop: CGRect? { smoother.state == .looking ? nil : smoother.smoothedRect }
     var hoopState: HoopRectSmoother.State { smoother.state }
+    /// The other hoops the app would offer as tap targets.
+    var otherHoops: [CGRect] { smoother.others }
+
+    /// CVPipeline.preferHoop: the player tapped this hoop.
+    mutating func preferHoop(_ rect: CGRect) {
+        smoother.prefer(rect, at: lastTime ?? 0)
+        tracker.reset()
+        pendingPick = rect
+    }
 
     /// CVPipeline.focusRegion: a crop while a shot is in flight; while the
     /// hoop is being chosen, a search tile on every other frame.
@@ -106,6 +118,7 @@ struct AppPipeline {
     /// points (nil = couldn't read the frame).
     mutating func process(time: Double, scene: SceneDetections, region: CGRect?,
                           luma: ([CGPoint]) -> [UInt8]?) -> DetectionLogEntry {
+        lastTime = time
         // CourtCalibrationService.updateBaskets
         smoother.observe(scene.baskets.map { .init(rect: $0.box.cgRect, confidence: $0.confidence) }, at: time)
 
@@ -149,6 +162,10 @@ struct AppPipeline {
             break
         }
         entry.netActivity = activity
+        if let pick = pendingPick {
+            entry.hoopPick = Box(pick).array
+            pendingPick = nil
+        }
         if let last = calls.last {
             entry.checkedEvent = last.result == .make ? "make" : "miss"
             entry.checkedConfidence = last.confidence
