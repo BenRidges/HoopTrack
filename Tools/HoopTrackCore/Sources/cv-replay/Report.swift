@@ -268,7 +268,8 @@ struct Report {
     var verdict: String {
         (consistent ? "MATCH" : "MISMATCH")
             + (thermalShed > 0 ? " (\(thermalShed) frames shed by the Mac's thermal state — not reproducible; "
-               + "--stride 2 is the deterministic stand-in for a hot phone)" : "")
+               + "--stride 2 is the deterministic stand-in for a hot phone: it chooses its regions as when cool, "
+               + "HoopTrack.CV.idleHoopTileWhenHot)" : "")
     }
 
     /// The hoop rect the delegate got (CVPipeline publishes it on every

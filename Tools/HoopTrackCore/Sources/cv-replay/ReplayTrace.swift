@@ -87,7 +87,8 @@ enum ReplayTrace {
             case nil:
                 break
             }
-            smoother.observe(ShotReplay.hoopCandidates(in: entry), at: t)
+            let frameBalls = ShotReplay.balls(in: entry)
+            smoother.observe(ShotReplay.hoopCandidates(in: entry), balls: frameBalls, at: t)
             let hoop = smoother.state == .looking ? nil : smoother.smoothedRect
 
             if useNet, let activity = entry.netActivity {
@@ -96,7 +97,7 @@ enum ReplayTrace {
                 meter.reset()
             }
 
-            let event = tracker.update(balls: ShotReplay.balls(in: entry), hoop: hoop, time: t)
+            let event = tracker.update(balls: frameBalls, hoop: hoop, time: t)
             switch event {
             case .started:
                 if let call = check.flush(meter: meter) { add(call, at: index, t: t) }

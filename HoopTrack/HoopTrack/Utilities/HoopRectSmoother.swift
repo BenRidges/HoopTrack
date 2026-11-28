@@ -4,7 +4,7 @@
 // Replaces the 10-frame-accumulation lock in the previous CourtCalibrationService.
 //
 // The app (CourtCalibrationService), shot-eval's replay and the simulator all
-// feed it through `observe(_:at:)`, so they choose the same hoop.
+// feed it through `observe(_:balls:at:)`, so they choose the same hoop.
 
 import Foundation
 #if canImport(CoreGraphics)

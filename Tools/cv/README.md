@@ -135,7 +135,9 @@ Differences that remain:
   run to run on a busy Mac. The summary counts the frames shed and the
   verdict line says when a result depended on it. `--stride 2` is the
   deterministic stand-in for a phone at `.serious` (the pipeline then skips
-  every other frame before detection).
+  every other frame before detection, and chooses its regions as when cool:
+  `HoopTrack.CV.idleHoopTileWhenHot`; if that's ever switched off, stride 2
+  no longer models a hot phone's idle region).
 - **Pauses** happen only with `--pause`. A phone's session video keeps
   recording through pauses, so replaying one without `--pause` detects shots
   in stretches the app ignored.

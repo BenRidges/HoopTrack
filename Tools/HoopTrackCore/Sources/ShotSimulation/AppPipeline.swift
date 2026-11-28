@@ -65,10 +65,11 @@ struct AppPipeline {
     /// camera frame only. The caller drops those frames (as CVPipeline does,
     /// before choosing the region; Simulator for a thermal scenario,
     /// footage-replay --hot); this only changes the region chosen on the
-    /// frames that remain: `.guarded` uses the full frame between shots.
+    /// frames that remain: with `idleTileWhenHot` off, `.guarded` uses the
+    /// full frame between shots.
     var isHot = false
     /// HoopTrack.CV.idleHoopTileWhenHot, switchable to compare
-    /// (footage-replay --hot-tiles).
+    /// (footage-replay --hot-tiles / --hot-full).
     let idleTileWhenHot: Bool
     /// A pick to log on the next frame (CVPipeline.logHoopPick).
     private var pendingPick: CGRect?
@@ -112,8 +113,8 @@ struct AppPipeline {
 
     /// CVPipeline.focusRegion: a crop while a shot is in flight; on every
     /// other frame, a crop around a shot the hoop vote follows at another
-    /// hoop; while the hoop is being chosen, a search tile on every other
-    /// frame; between shots, per `idleRegion`.
+    /// hoop (full frames between); otherwise, while the hoop is being chosen,
+    /// a search tile on every other frame; between shots, per `idleRegion`.
     mutating func region() -> CGRect? {
         if focusDuringShots, let ball = tracker.shotBallBox, let hoop = calibratedHoop {
             return DetectionRegion.around(hoop: hoop, ball: ball, frameWidth: frameWidth, frameHeight: frameHeight)
@@ -127,14 +128,15 @@ struct AppPipeline {
                 return crop
             }
         }
-        if tiledSearch, smoother.isSearching {
+        if tiledSearch, smoother.isSearching, voteShot == nil {
             searchIndex &+= 1
             return DetectionRegion.searchTile(frame: searchIndex, frameWidth: frameWidth, frameHeight: frameHeight)
         }
         guard let hoop = calibratedHoop else { return nil }
         if idleRegion == .guarded {
             // As CVPipeline: only with the hoop held, never mid-shot, not on
-            // the frames between the vote's crops, and not when hot.
+            // the frames between the vote's crops, and when hot only with
+            // idleTileWhenHot.
             guard !isHot || idleTileWhenHot, voteShot == nil,
                   !smoother.isSearching, !tracker.isTrackingShot else { return nil }
             idleIndex &+= 1

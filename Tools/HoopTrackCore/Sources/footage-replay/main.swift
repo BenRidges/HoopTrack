@@ -17,7 +17,7 @@
 //                            [--segment NAME ...] [--old-app] [--no-tiles] [--no-weak]
 //                            [--no-provisional] [--no-crop] [--idle guarded|full|hoop-tile|alternate|cycle]
 //                            [--tap SEGMENT=x,y ...] [--no-vote] [--no-vote-crop]
-//                            [--vote-lead N] [--vote-confirm N] [--vote-log] [--hot] [--hot-tiles]
+//                            [--vote-lead N] [--vote-confirm N] [--vote-log] [--hot] [--hot-tiles|--hot-full]
 //
 // VIEWS.jsonl: one line per frame, in time order:
 //   {"t": seconds, "s": "segment", "f": [[cls, conf, x, y, w, h], ...], "t0": [...], ...}
@@ -86,10 +86,12 @@ let voteConfirm = option("--vote-confirm").flatMap(Int.init) ?? HoopTrack.CV.hoo
 let voteLog = flag("--vote-log")
 /// --no-vote-crop: the vote's shots at other hoops get no crop.
 let noVoteCrop = flag("--no-vote-crop")
-/// --hot: CVPipeline's load shedding when the phone is hot. --hot-tiles: with
-/// the idle tile kept on when hot (HoopTrack.CV.idleHoopTileWhenHot).
+/// --hot: CVPipeline's load shedding when the phone is hot. --hot-tiles /
+/// --hot-full: the idle tile kept on, or turned off, when hot, whatever
+/// HoopTrack.CV.idleHoopTileWhenHot says.
 let hot = flag("--hot")
 let hotTiles = flag("--hot-tiles")
+let hotFull = flag("--hot-full")
 var voteCSV = "segment,t,hoop_x,hoop_y,hoop_w,result,confidence,rim_arrival,rim_offset,came_down,release_t,release_x,release_y,release_d,last_seen,rel_dx,rel_dy,apex_dx,apex_dy,last_dx,last_dy,n,rim_ball\n"
 let idleRegion = option("--idle").flatMap(IdleRegion.init(rawValue:)) ?? .app
 /// --tap SEGMENT=x,y: the player taps the other-hoop bracket at this point
@@ -185,15 +187,20 @@ func scene(_ list: [(cls: Int, conf: Double, box: CGRect)]) -> SceneDetections {
     return SceneDetections(balls: Array(balls), baskets: Array(baskets), views: [])
 }
 
-func makePipeline() -> AppPipeline {
+/// The hoop smoother as configured by the flags (the pipeline's, and
+/// TraceReplay's for trace.csv / decisions.csv).
+func makeSmoother() -> HoopRectSmoother {
     let strong = Double(HoopTrack.CV.hoopConfidence)
-    let smoother = HoopRectSmoother(weakConfidence: noWeak ? strong : Double(HoopTrack.CV.hoopCandidateConfidence),
-                                    homeSec: oldApp ? 0 : HoopTrack.CV.hoopHomeSec,
-                                    searchSec: noProvisional ? 0 : HoopTrack.CV.hoopSearchSec,
-                                    shotVote: !noVote, voteLead: voteLead, confirmShots: voteConfirm)
-    return AppPipeline(frameWidth: frameWidth, frameHeight: frameHeight, smoother: smoother,
+    return HoopRectSmoother(weakConfidence: noWeak ? strong : Double(HoopTrack.CV.hoopCandidateConfidence),
+                            homeSec: oldApp ? 0 : HoopTrack.CV.hoopHomeSec,
+                            searchSec: noProvisional ? 0 : HoopTrack.CV.hoopSearchSec,
+                            shotVote: !noVote, voteLead: voteLead, confirmShots: voteConfirm)
+}
+
+func makePipeline() -> AppPipeline {
+    AppPipeline(frameWidth: frameWidth, frameHeight: frameHeight, smoother: makeSmoother(),
                        tiledSearch: !noTiles, idleRegion: idleRegion, voteCrop: !noVoteCrop,
-                       idleTileWhenHot: hotTiles || HoopTrack.CV.idleHoopTileWhenHot)
+                idleTileWhenHot: hotTiles ? true : hotFull ? false : HoopTrack.CV.idleHoopTileWhenHot)
 }
 
 // MARK: - Run
@@ -301,7 +308,7 @@ for name in order {
     pipeline.finish()
     // What the tracker did, frame by frame and call by call (TraceReplay
     // replays the log exactly as ShotReplay.run does).
-    let trace = TraceReplay.run(entries, netCheck: false)
+    let trace = TraceReplay.run(entries, netCheck: false, smoother: makeSmoother())
     for fr in trace.frames {
         var event = ""
         switch fr.event {

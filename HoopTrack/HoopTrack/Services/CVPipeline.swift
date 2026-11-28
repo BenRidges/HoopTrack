@@ -382,16 +382,18 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
     /// While the shots still decide which hoop is held, every other frame of
     /// a shot flying at another hoop is a crop around that hoop and its ball
     /// (CourtCalibrationService.voteShot), so the vote sees where it comes
-    /// down. While the hoop is still being chosen (none held, or one chosen a
-    /// moment ago: CourtCalibrationService.isSearching), every other frame is
-    /// a zoomed tile of the search (DetectionRegion.searchTile): a near rim
-    /// seen from low or to one side often only scores as a hoop with the
-    /// extra pixels. Between shots with the hoop held, every other frame is
-    /// the tile holding the hoop while every ball in play is well inside it
-    /// (DetectionRegion.idleTile), unless the vote is following a shot (the
-    /// frames between its crops are full frames) or the phone is hot
-    /// (HoopTrack.CV.idleHoopTileWhenHot). Otherwise nil (full frame), so a
-    /// new release anywhere is still seen. AppPipeline.region mirrors this.
+    /// down; the frames between its crops are full frames. While the hoop is
+    /// still being chosen (none held, or one chosen a moment ago:
+    /// CourtCalibrationService.isSearching) and the vote follows no shot,
+    /// every other frame is a zoomed tile of the search
+    /// (DetectionRegion.searchTile): a near rim seen from low or to one side
+    /// often only scores as a hoop with the extra pixels. Between shots with
+    /// the hoop held, every other frame is the tile holding the hoop while
+    /// every ball in play is well inside it (DetectionRegion.idleTile),
+    /// unless the vote is following a shot, or the phone is hot and
+    /// HoopTrack.CV.idleHoopTileWhenHot is off. Otherwise nil (full frame),
+    /// so a new release anywhere is still seen. AppPipeline.region mirrors
+    /// this.
     private func focusRegion(for buffer: CMSampleBuffer) -> CGRect? {
         guard let pixels = CMSampleBufferGetImageBuffer(buffer) else { return nil }
         let width = Double(CVPixelBufferGetWidth(pixels)), height = Double(CVPixelBufferGetHeight(pixels))
@@ -407,7 +409,7 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
                 return crop
             }
         }
-        if HoopTrack.CV.tiledHoopSearch, calibration.isSearching {
+        if HoopTrack.CV.tiledHoopSearch, calibration.isSearching, voteShot == nil {
             searchIndex &+= 1
             return DetectionRegion.searchTile(frame: searchIndex, frameWidth: width, frameHeight: height)
         }

@@ -1267,14 +1267,34 @@ nonisolated struct ShotTracker: Sendable {
             }
         }
         stillSpots.removeAll { time - $0.last > (confirmed($0) ? tuning.stillMemory : tuning.stillGap) }
-        // Every moving ball leaves a new spot each frame: keep fixtures, then
-        // the spots seen most, then the latest.
-        if stillSpots.count > 48 {
-            stillSpots = Array(stillSpots.sorted {
-                ($0.isFixture ? 1 : 0, $0.sightings, $0.last) > ($1.isFixture ? 1 : 0, $1.sightings, $1.last)
-            }.prefix(48))
+        // A bound on the work, per kind, so no kind crowds out another: a
+        // spot still forming must never lose its place to old ones (it
+        // could then never become still). Spots forming last `stillGap`
+        // after their last sighting, so a moving ball leaves ~one per
+        // frame for that long; confirmed spots last `stillMemory`, so a
+        // ball carried slowly leaves several a second for 30 s. Within a
+        // kind, the latest sightings stay (in their order).
+        let cap = Self.stillSpotCap
+        guard stillSpots.count > min(cap.fixture, cap.confirmed, cap.forming) else { return }
+        func trim(_ isKind: (StillSpot) -> Bool, to limit: Int) {
+            let lasts = stillSpots.filter(isKind).map(\.last).sorted(by: >)
+            guard lasts.count > limit else { return }
+            let cutoff = lasts[limit - 1]
+            var ties = limit - lasts.prefix { $0 > cutoff }.count
+            stillSpots.removeAll { spot in
+                guard isKind(spot), spot.last <= cutoff else { return false }
+                guard spot.last == cutoff, ties > 0 else { return true }
+                ties -= 1
+                return false
+            }
         }
+        trim({ $0.isFixture }, to: cap.fixture)
+        trim({ !$0.isFixture && confirmed($0) }, to: cap.confirmed)
+        trim({ !$0.isFixture && !confirmed($0) }, to: cap.forming)
     }
+
+    /// The most still spots of each kind kept (noteStill).
+    static let stillSpotCap = (fixture: 64, confirmed: 128, forming: 64)
 
     private static func isInsideFrame(_ box: CGRect) -> Bool {
         box.minX > 0.005 && box.maxX < 0.995 && box.minY > 0.005 && box.maxY < 0.995

@@ -196,6 +196,41 @@ final class ShotTrackerPhantomTests: XCTestCase {
         XCTAssertEqual(outcomes(run(&old, duration: 5.0, balls: scene)).map(\.result), [.miss])
     }
 
+    func test_sceneryIsStillLearned_afterABallCarriedSlowly() {
+        // test_sceneryBesideTheRim_isNeverTheShotBall's painted ball and
+        // shot, after a ball carried slowly along the floor for 12 s (1.3
+        // diameters a second). Each place it passes looks still for a
+        // moment, and those dozens of spots used to fill the store, so the
+        // painted ball's own spot was dropped as soon as it formed and the
+        // loose filter took it for the shot dropping beside the rim.
+        let painted = ball(0.30, 0.62, size: 0.02)
+        func y(_ s: Double) -> Double { 0.5 + 1.6 * s - 1.3333 * s * s }
+        let scene: (Double) -> [CGRect] = { t in
+            if t < 12 { return [self.ball(0.10 + 0.04 * t, 0.15)] }
+            let s = t - 15.0
+            guard s >= 0 else { return [painted] }
+            let shot = s <= 0.3 || (s >= 0.6 && s <= 1.6) ? [self.ball(0.5, y(s))] : []
+            return shot + [painted]
+        }
+        var tracker = ShotTracker()
+        XCTAssertEqual(outcomes(run(&tracker, duration: 17.0, balls: scene)).map(\.result), [.make])
+    }
+
+    func test_aNewFixture_isLearned_withManySpotsRemembered() {
+        // 60 places each seen still for a moment (remembered 30 s), then a
+        // painted ball: a fixture after its 2 s, as with nothing before.
+        var tracker = ShotTracker()
+        var t = 0.0
+        for i in 0..<60 {
+            let spot = ball(0.05 + Double(i % 10) * 0.09, 0.05 + Double(i / 10) * 0.05, size: 0.02)
+            for _ in 0..<5 { _ = tracker.update(balls: [spot], hoop: hoop, time: t); t += 1 / fps }
+        }
+        let painted = ball(0.93, 0.40, size: 0.02)
+        for _ in 0..<75 { _ = tracker.update(balls: [painted], hoop: hoop, time: t); t += 1 / fps }
+        XCTAssertTrue(tracker.isFixture(painted))
+        XCTAssertFalse(tracker.isFixture(ball(0.05, 0.05, size: 0.02)), "seen for 0.17 s only")
+    }
+
     func test_isFixture_onlyAfterTwoSecondsInPlace() {
         var tracker = ShotTracker()
         let painted = ball(0.2, 0.3)

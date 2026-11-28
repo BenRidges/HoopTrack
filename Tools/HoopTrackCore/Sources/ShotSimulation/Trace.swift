@@ -47,10 +47,11 @@ struct TraceReplay: Sendable {
 
     /// ShotReplay.run, instrumented. Must stay line-for-line equivalent.
     static func run(_ entries: [DetectionLogEntry], aspect: Double = 16.0 / 9.0,
-                    tuning: ShotTracker.Tuning = ShotTracker.Tuning(), netCheck useNet: Bool = true) -> TraceReplay {
+                    tuning: ShotTracker.Tuning = ShotTracker.Tuning(), netCheck useNet: Bool = true,
+                    smoother initial: HoopRectSmoother = HoopRectSmoother()) -> TraceReplay {
         var out = TraceReplay()
         var tracker = ShotTracker(aspect: aspect, tuning: tuning)
-        var smoother = HoopRectSmoother()
+        var smoother = initial
         var meter = NetMotionMeter()
         var check = NetCheck<Void>()
 
