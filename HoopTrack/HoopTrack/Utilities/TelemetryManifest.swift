@@ -35,10 +35,16 @@ nonisolated struct TelemetryManifest: Codable, Sendable, Equatable {
         let trigger: String
         /// From the log frame nearest `timestampSec`; empty when there was none.
         let detections: [Detection]
+        /// Set when that log frame was detected in a crop (a hoop search tile
+        /// or the crop around a shot), as [x, y, w, h] with the origin at the
+        /// top-left: its boxes only cover that part of the picture, so
+        /// anything outside it is unlabelled, not background.
+        var detectionRegion: [Double]? = nil
 
         enum CodingKeys: String, CodingKey {
             case file, width, height, trigger, detections
             case timestampSec = "timestamp_sec"
+            case detectionRegion = "detection_region"
         }
     }
 
@@ -102,8 +108,25 @@ nonisolated struct TelemetryManifest: Codable, Sendable, Equatable {
     /// `tolerance`. `log` must be in time order.
     static func detections(near time: Double, in log: [DetectionLogEntry],
                            tolerance: Double = 1.0 / 40) -> [Detection] {
-        guard let entry = nearest(to: time, in: log),
-              abs(entry.timestampSec - time) <= tolerance else { return [] }
+        labels(near: time, in: log, tolerance: tolerance).detections
+    }
+
+    /// The boxes for a frame at `time`, from the log frames within
+    /// `tolerance`, and the region they cover when it isn't the whole
+    /// picture (top-left origin). A frame detected whole is preferred: while
+    /// the hoop is searched for every other logged frame is a zoomed tile,
+    /// whose boxes leave out everything outside it. `log` must be in time order.
+    static func labels(near time: Double, in log: [DetectionLogEntry],
+                       tolerance: Double = 1.0 / 40) -> (detections: [Detection], region: [Double]?) {
+        let near = Array(entries(within: tolerance, of: time, in: log))
+        let whole = near.filter { $0.region == nil }
+        guard let entry = (whole.isEmpty ? near : whole).min(by: {
+            abs($0.timestampSec - time) < abs($1.timestampSec - time)
+        }) else { return ([], nil) }
+        return (detections(in: entry), entry.region.flatMap(topLeft))
+    }
+
+    private static func detections(in entry: DetectionLogEntry) -> [Detection] {
         var out: [Detection] = []
         if let balls = entry.balls {
             for ball in balls where ball.count >= 5 {
@@ -146,17 +169,17 @@ nonisolated struct TelemetryManifest: Codable, Sendable, Equatable {
         return "flicker"
     }
 
-    private static func nearest(to time: Double, in log: [DetectionLogEntry]) -> DetectionLogEntry? {
-        guard !log.isEmpty else { return nil }
-        var low = 0, high = log.count - 1
+    /// The log entries no further than `tolerance` from `time`.
+    private static func entries(within tolerance: Double, of time: Double,
+                                in log: [DetectionLogEntry]) -> ArraySlice<DetectionLogEntry> {
+        // First entry at or after the window's start.
+        var low = 0, high = log.count
         while low < high {
             let mid = (low + high) / 2
-            if log[mid].timestampSec < time { low = mid + 1 } else { high = mid }
+            if log[mid].timestampSec < time - tolerance { low = mid + 1 } else { high = mid }
         }
-        // `low` is the first entry at or after `time`; the one before may be closer.
-        if low > 0, abs(log[low - 1].timestampSec - time) <= abs(log[low].timestampSec - time) {
-            return log[low - 1]
-        }
-        return log[low]
+        var end = low
+        while end < log.count, log[end].timestampSec <= time + tolerance { end += 1 }
+        return log[low..<end]
     }
 }

@@ -68,14 +68,16 @@ final class TelemetryCaptureService {
                 let extracted = try Self.extractFrames(videoURL: videoURL, timestamps: timestamps,
                                                        outputDir: sessionDir)
                 let frames = extracted.map { frame in
-                    TelemetryManifest.Frame(
+                    let labels = TelemetryManifest.labels(near: frame.actualTime, in: log)
+                    return TelemetryManifest.Frame(
                         file: frame.name,
                         timestampSec: frame.actualTime,
                         width: frame.width,
                         height: frame.height,
                         trigger: TelemetryManifest.trigger(for: frame.requestedTime, log: log,
                                                            shotTimes: shotTimes),
-                        detections: TelemetryManifest.detections(near: frame.actualTime, in: log)
+                        detections: labels.detections,
+                        detectionRegion: labels.region
                     )
                 }
                 var summary = ["baseline": 0, "around_shot": 0, "flicker": 0, "boundaries": 0]

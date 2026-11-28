@@ -419,7 +419,9 @@ struct DetectorModel {
                                          confidence: min(0.99, confidence), source: .ball(-2)))
             }
         }
-        _ = region
+        // The model only sees the region (a search tile, or the crop around
+        // a shot): a hoop mostly outside it isn't found on that frame.
+        baskets.removeAll { $0.box.coveredFraction(by: region) < 0.6 }
         for k in baskets.indices {
             baskets[k].confidence = Double(max(Float(baskets[k].confidence), HoopTrack.CV.hoopCandidateConfidence))
         }

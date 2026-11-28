@@ -118,26 +118,29 @@ struct OtherHoopTargets: View {
                 // At least 44 pt to hit, however far away the hoop is.
                 let hit = CGSize(width: max(r.width, 44), height: max(r.height, 44))
                 Button { onChoose(rect) } label: {
-                    VStack(spacing: 4) {
-                        Rectangle()
-                            .strokeBorder(Color.white.opacity(0.7),
-                                          style: StrokeStyle(lineWidth: 2, dash: [5, 5]))
-                            .frame(width: r.width, height: r.height)
-                            .frame(width: hit.width, height: hit.height)
-                            .contentShape(Rectangle())
-                        if labelled {
-                            Text("Tap to use this hoop")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(.black.opacity(0.55), in: Capsule())
-                                .fixedSize()
+                    Rectangle()
+                        .strokeBorder(Color.white.opacity(0.7),
+                                      style: StrokeStyle(lineWidth: 2, dash: [5, 5]))
+                        .frame(width: r.width, height: r.height)
+                        .frame(width: hit.width, height: hit.height)
+                        .contentShape(Rectangle())
+                        .overlay(alignment: .bottom) {
+                            if labelled {
+                                // Just under the bracket, whatever the text size,
+                                // so the bracket itself stays on the hoop.
+                                Text("Tap to use this hoop")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(.black.opacity(0.55), in: Capsule())
+                                    .fixedSize()
+                                    .alignmentGuide(.bottom) { $0[.top] - 4 }
+                            }
                         }
-                    }
                 }
                 .buttonStyle(.plain)
-                .position(x: r.midX, y: r.midY + (labelled ? 12 : 0))
+                .position(x: r.midX, y: r.midY)
                 .accessibilityLabel("Use this hoop")
                 .accessibilityHint("Tracks shots at this hoop instead of the one marked now.")
             }

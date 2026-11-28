@@ -312,9 +312,10 @@ struct Report {
         guard entries.contains(where: { $0.baskets != nil }) else { return nil }
         var smoother = HoopRectSmoother()
         var count = 0
+        var hoopEvents = ShotReplay.HoopEvents()
         let sorted = entries.sorted { $0.timestampSec < $1.timestampSec }
         for (i, entry) in sorted.enumerated() where i < trace.frames.count {
-            _ = ShotReplay.applyHoopEvents(of: entry, to: &smoother)
+            _ = hoopEvents.apply(entry, to: &smoother)
             let top = Array(ShotReplay.hoopCandidates(in: entry).prefix(1))
             smoother.observe(top, at: entry.timestampSec)
             let topOnly = smoother.state == .looking ? nil : smoother.smoothedRect

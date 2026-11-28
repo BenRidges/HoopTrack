@@ -50,6 +50,7 @@ enum ReplayTrace {
         var meter = NetMotionMeter()
         var check = NetCheck<Void>()
         var pauseClock = ShotReplay.PauseClock(pauses)
+        var hoopEvents = ShotReplay.HoopEvents()
         var calls: [Call] = []
         var frames: [Frame] = []
 
@@ -70,11 +71,13 @@ enum ReplayTrace {
                 meter.reset()
             }
             if pause.inside {
-                // Not processed by the app; kept so frames line up with entries.
+                // Not processed by the app; kept so frames line up with
+                // entries. A turn or pick logged on it still happened.
+                _ = hoopEvents.apply(entry, to: &smoother)
                 frames.append(Frame(t: t, hoop: nil, hoopKind: -1, shotBall: nil, event: nil))
                 continue
             }
-            switch ShotReplay.applyHoopEvents(of: entry, to: &smoother) {
+            switch hoopEvents.apply(entry, to: &smoother) {
             case .reoriented:
                 tracker.reset()
                 if let call = check.flush(meter: meter) { add(call, at: index, t: t) }

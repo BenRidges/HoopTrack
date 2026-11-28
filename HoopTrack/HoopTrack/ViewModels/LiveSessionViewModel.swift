@@ -576,13 +576,14 @@ final class LiveSessionViewModel: ObservableObject, ShotPipelineDelegate {
     func orientationChanged(to orientation: CameraOrientation) {
         guard orientation != cameraOrientation, phase != .ending else { return }
         cameraOrientation = orientation
-        guard let pipeline else { return }
         camera.setOrientation(orientation)
+        guard let pipeline else { return }
+        // The hoop (searching again) and the other hoops (none yet) come
+        // from the pipeline, after anything it published before the turn:
+        // clearing them here first would let a late "tracking" bring the old
+        // bracket back, with a "found" buzz.
         pipeline.reorient()
-        if hoopStatus != .manual { hoopStatus = .searching }
-        hoopRect = nil
         ballBox = nil
-        otherHoops = []
         adviceCandidate = nil
         setupAdvice = nil
         if shotInFlight {
@@ -600,7 +601,7 @@ final class LiveSessionViewModel: ObservableObject, ShotPipelineDelegate {
         hoopStatus = .tracking
         otherHoops = otherHoops.filter { HoopRectSmoother.overlap($0, rect) < 0.2 }
         adviceCandidate = nil
-        lastActivity = clock()
+        noteActivity()
         haptics.tap()
     }
 

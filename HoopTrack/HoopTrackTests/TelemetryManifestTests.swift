@@ -32,6 +32,21 @@ final class TelemetryManifestTests: XCTestCase {
         XCTAssertTrue(TelemetryManifest.detections(near: 1.033, in: log).isEmpty)
     }
 
+    func test_labels_preferAFrameDetectedWhole_overASearchTile() {
+        // While the hoop is searched for, every other frame is a tile.
+        var tile = entry(1.000, balls: [[0.1, 0.5, 0.03, 0.05, 0.9]])
+        tile.region = [0, 0.0556, 0.5, 0.8889]
+        let whole = entry(1.017, balls: [[0.1, 0.5, 0.03, 0.05, 0.9], [0.8, 0.5, 0.03, 0.05, 0.8]])
+        let labels = TelemetryManifest.labels(near: 1.0, in: [tile, whole])
+        XCTAssertEqual(labels.detections.count, 2, "the whole frame, with the ball outside the tile")
+        XCTAssertNil(labels.region)
+
+        // Only a crop nearby: its boxes, and where they're from.
+        let cropOnly = TelemetryManifest.labels(near: 1.0, in: [tile])
+        XCTAssertEqual(cropOnly.detections.count, 1)
+        XCTAssertEqual(cropOnly.region ?? [], [0, 0.0555, 0.5, 0.8889], accuracy: 1e-12)
+    }
+
     func test_detections_nothingNearby_isEmpty() {
         XCTAssertTrue(TelemetryManifest.detections(near: 5, in: [entry(1, balls: [[0.5, 0.5, 0.03, 0.05, 0.9]])]).isEmpty)
         XCTAssertTrue(TelemetryManifest.detections(near: 1, in: []).isEmpty)

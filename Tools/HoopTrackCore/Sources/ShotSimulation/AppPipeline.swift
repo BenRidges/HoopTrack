@@ -25,6 +25,8 @@ struct AppPipeline {
     private var smoother = HoopRectSmoother()
     private var net = NetWatch()
     private var check = NetCheck<Void>()
+    /// CVPipeline.searchIndex: frames detected while the hoop is being chosen.
+    private var searchIndex = 0
     let frameWidth: Double
     let frameHeight: Double
     /// Calls as the app would have published them (after the net check).
@@ -39,10 +41,15 @@ struct AppPipeline {
     /// The hoop as CourtCalibrationService reports it (last-known while lost).
     var calibratedHoop: CGRect? { smoother.state == .looking ? nil : smoother.smoothedRect }
 
-    /// CVPipeline.focusRegion: a crop while a shot is in flight.
-    func region() -> CGRect? {
-        guard HoopTrack.CV.focusDuringShots, let ball = tracker.shotBallBox, let hoop = calibratedHoop else { return nil }
-        return DetectionRegion.around(hoop: hoop, ball: ball, frameWidth: frameWidth, frameHeight: frameHeight)
+    /// CVPipeline.focusRegion: a crop while a shot is in flight; while the
+    /// hoop is being chosen, a search tile on every other frame.
+    mutating func region() -> CGRect? {
+        if HoopTrack.CV.focusDuringShots, let ball = tracker.shotBallBox, let hoop = calibratedHoop {
+            return DetectionRegion.around(hoop: hoop, ball: ball, frameWidth: frameWidth, frameHeight: frameHeight)
+        }
+        guard HoopTrack.CV.tiledHoopSearch, smoother.isSearching else { return nil }
+        searchIndex &+= 1
+        return DetectionRegion.searchTile(frame: searchIndex, frameWidth: frameWidth, frameHeight: frameHeight)
     }
 
     /// The hoop NetWatch should sample under this frame.

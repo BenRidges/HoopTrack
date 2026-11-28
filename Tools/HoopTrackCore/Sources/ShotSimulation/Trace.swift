@@ -51,9 +51,10 @@ struct TraceReplay: Sendable {
                                                outcome: call.outcome, swing: swing, publishedAt: t))
         }
 
+        var hoopEvents = ShotReplay.HoopEvents()
         for entry in entries.sorted(by: { $0.timestampSec < $1.timestampSec }) {
             let t = entry.timestampSec
-            switch ShotReplay.applyHoopEvents(of: entry, to: &smoother) {
+            switch hoopEvents.apply(entry, to: &smoother) {
             case .reoriented:
                 tracker.reset()
                 let r = check.netResponds

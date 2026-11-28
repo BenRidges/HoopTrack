@@ -40,6 +40,10 @@ nonisolated final class CourtCalibrationService {
     /// Other hoops in view, for the player to pick from.
     var otherHoops: [CGRect] { smoother.others }
 
+    /// No hoop held, or one chosen a moment ago that a bigger hoop could
+    /// still replace: CVPipeline runs the tiled search meanwhile.
+    var isSearching: Bool { smoother.isSearching }
+
     func reset() {
         smoother.reset()
         state = .looking

@@ -65,19 +65,30 @@ final class CameraService: NSObject, ObservableObject {
 
     func configureSession(mode: CameraMode, orientation: CameraOrientation = .landscape) {
         currentMode = mode
+        requestedOrientation = orientation
         sessionQueue.async { [weak self] in
             self?.buildSession(mode: mode, orientation: orientation)
             Task { @MainActor [weak self] in
-                self?.applyVideoOutputRotation(orientation: orientation)
+                // The latest orientation asked for, which may have changed
+                // while the session was being built (the screen turning as
+                // the live session appears).
+                guard let self else { return }
+                self.applyVideoOutputRotation(orientation: self.requestedOrientation)
             }
         }
     }
 
     /// Turns the frames the pipeline gets, without rebuilding the session:
-    /// the live screen turned the other way round (LiveOrientation).
+    /// the live screen turned the other way round (LiveOrientation). Safe
+    /// while the session is still being built: the build applies the latest
+    /// orientation when it finishes.
     func setOrientation(_ orientation: CameraOrientation) {
+        requestedOrientation = orientation
         applyVideoOutputRotation(orientation: orientation)
     }
+
+    /// The rotation last asked for by configureSession or setOrientation.
+    private var requestedOrientation: CameraOrientation = .landscape
 
     /// Rotation setters on AVCaptureConnection are declared @MainActor in the SDK.
     /// Called after buildSession completes on sessionQueue so the connection exists.

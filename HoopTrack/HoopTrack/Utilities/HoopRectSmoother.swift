@@ -47,18 +47,34 @@ nonisolated struct HoopRectSmoother: Sendable {
     /// After the hoop is lost, another hoop that was in view all along
     /// (a known other) is only taken after this long.
     let homeSec: Double
+    /// For this long after a hoop is chosen automatically, a clearly bigger
+    /// one replaces it (see `isSearching`).
+    let searchSec: Double
 
     private(set) var state: State = .looking
     private(set) var smoothedRect: CGRect?
     private var lastSeenTimestamp: Double = 0
     private var lostSince: Double?
+    /// The last frame observed, to notice a gap (a pause, the camera
+    /// interrupted): time nobody could see isn't counted against a hoop.
+    private var lastObserved: Double?
+    /// Until when an automatic choice can still give way to a bigger hoop.
+    private var provisionalUntil: Double?
 
     /// The hoop the player tapped. It's never swapped for another hoop
     /// automatically; reset() forgets it.
     private(set) var preferredRect: CGRect?
-    /// Other hoops in view on the last frame (not the one tracked), for the
-    /// player to tap if the app picked the wrong one.
-    private(set) var others: [CGRect] = []
+
+    /// A hoop in view other than the tracked one, and when it was last seen.
+    private struct Seen: Sendable {
+        var rect: CGRect
+        var lastSeen: Double
+    }
+    /// Other hoops seen in the last `otherHoldSec`. Held across frames: a
+    /// search tile shows only part of the picture, and a weak box can drop
+    /// out for a frame, so one frame's boxes would make the list blink.
+    private var recentOthers: [Seen] = []
+    private static let otherHoldSec = 0.6
     /// Every other hoop seen while the hoop was tracked. Once the hoop is
     /// lost, one of these is a hoop nobody's shooting at (it was in view the
     /// whole time), so it waits `homeSec`; a box anywhere else means the
@@ -68,6 +84,9 @@ nonisolated struct HoopRectSmoother: Sendable {
 
     /// A weak box being watched to see whether it stays put.
     private struct Settling: Sendable {
+        /// Where it was first seen: it has to stay there, not just move a
+        /// little each frame.
+        var anchor: CGRect
         var rect: CGRect
         var since: Double
         var lastSeen: Double
@@ -75,44 +94,77 @@ nonisolated struct HoopRectSmoother: Sendable {
     }
     private var settling: [Settling] = []
     /// A weak box gone for longer than this starts settling again. Tiled
-    /// search shows a given tile every other frame, so a rim inside one
-    /// tile is seen ~15 times a second at 60 fps.
+    /// search shows a given tile every sixth frame, so a rim inside one
+    /// tile is seen ~10 times a second at 60 fps.
     private static let settleGapSec = 0.35
+    /// A frame this long after the previous one follows a gap.
+    private static let gapSec = 0.5
+    /// A hoop this many times the area of the chosen one replaces it while
+    /// the choice is provisional (jitter and partial boxes never do).
+    private static let biggerFactor = 1.25
 
     init(alpha: Double = 0.4, lostTimeoutSec: Double = 0.5,
          strongConfidence: Double = Double(HoopTrack.CV.hoopConfidence),
          weakConfidence: Double = Double(HoopTrack.CV.hoopCandidateConfidence),
          weakSettleSec: Double = HoopTrack.CV.hoopSettleSec,
-         homeSec: Double = HoopTrack.CV.hoopHomeSec) {
+         homeSec: Double = HoopTrack.CV.hoopHomeSec,
+         searchSec: Double = HoopTrack.CV.hoopSearchSec) {
         self.alpha = alpha
         self.lostTimeoutSec = lostTimeoutSec
         self.strongConfidence = strongConfidence
         self.weakConfidence = weakConfidence
         self.weakSettleSec = weakSettleSec
         self.homeSec = homeSec
+        self.searchSec = searchSec
     }
+
+    /// Other hoops in view (not the one tracked), for the player to tap if
+    /// the app picked the wrong one.
+    var others: [CGRect] { recentOthers.map(\.rect) }
+
+    /// Still choosing: no hoop held, or one chosen automatically a moment
+    /// ago that a bigger hoop could still replace. CVPipeline keeps the tiled
+    /// search running meanwhile, so a near rim that only scores as a hoop
+    /// when zoomed in gets its chance before the choice settles.
+    var isSearching: Bool { state != .tracking || provisionalUntil != nil }
 
     // MARK: - One frame
 
     /// Takes one frame's hoop boxes (possibly none) and moves the tracked
     /// hoop on. Which hoop:
+    /// - first the biggest; for `searchSec` after an automatic choice a hoop
+    ///   clearly bigger than it takes over (the near hoop, found by the
+    ///   zoomed search or once a weak box has settled);
     /// - while tracking, a box overlapping it, however weak;
     /// - once lost, a box where it was; else the biggest hoop that wasn't
     ///   in view while tracking (the phone moved), or after `homeSec` any
-    ///   other hoop — never, if the player chose this one;
-    /// - otherwise the player's hoop if it's in view, else the biggest —
-    ///   the nearest hoop, the one the camera was set up for.
+    ///   other hoop — never, if the player chose this one.
     mutating func observe(_ candidates: [Candidate], at timestamp: Double) {
+        skipGap(before: timestamp)
         let valid = candidates.filter { $0.rect.width > 0 && $0.rect.height > 0 && $0.confidence >= weakConfidence }
         let accepted = settle(valid, at: timestamp)
 
         switch state {
         case .tracking:
-            if let rect = choose(from: valid.map(\.rect)) {
+            if let until = provisionalUntil, timestamp >= until { provisionalUntil = nil }
+            if provisionalUntil != nil, let current = smoothedRect,
+               let bigger = Self.biggest(accepted.filter {
+                   Self.overlap($0, current) < 0.2 && Self.area($0) >= Self.biggerFactor * Self.area(current)
+               }) {
+                // Snap, as for any new hoop. The one it replaces is still in
+                // view: an other hoop now.
+                recentOthers.append(Seen(rect: current, lastSeen: timestamp))
+                knownOthers.append(current)
+                smoothedRect = bigger
+                lastSeenTimestamp = timestamp
+            } else if let rect = choose(from: valid.map(\.rect)) {
                 update(basketRect: rect, timestamp: timestamp)
             } else {
                 updateNoDetection(timestamp: timestamp)
-                if state == .lost { lostSince = timestamp }
+                if state == .lost {
+                    lostSince = timestamp
+                    provisionalUntil = nil
+                }
             }
         case .lost:
             if let home = smoothedRect, let rect = Self.bestOverlap(valid.map(\.rect), with: home) {
@@ -121,26 +173,94 @@ nonisolated struct HoopRectSmoother: Sendable {
                 let known = knownOthers
                 let new = accepted.filter { box in !known.contains { Self.overlap(box, $0) >= 0.2 } }
                 if let rect = Self.biggest(new) {
-                    // Somewhere it's never been seen: the picture moved.
+                    // Somewhere no hoop was seen before: the picture moved.
                     knownOthers = []
-                    update(basketRect: rect, timestamp: timestamp)
+                    choose(rect, at: timestamp)
                 } else if timestamp - (lostSince ?? timestamp) >= homeSec, let rect = Self.biggest(accepted) {
-                    update(basketRect: rect, timestamp: timestamp)
+                    choose(rect, at: timestamp)
                 }
             }
         case .looking:
-            let preferred = preferredRect.flatMap { Self.bestOverlap(accepted, with: $0) }
-            if let rect = preferred ?? Self.biggest(accepted) {
-                update(basketRect: rect, timestamp: timestamp)
-            }
+            if let rect = Self.biggest(accepted) { choose(rect, at: timestamp) }
         }
         if state == .tracking { lostSince = nil }
+        updateOthers(accepted, at: timestamp)
+    }
 
-        var seen: [CGRect] = []
-        for rect in accepted where smoothedRect.map({ Self.overlap(rect, $0) < 0.2 }) ?? true {
-            if !seen.contains(where: { Self.overlap($0, rect) >= 0.5 }) { seen.append(rect) }
+    /// The player tapped this hoop: track it from now on.
+    mutating func prefer(_ rect: CGRect, at timestamp: Double) {
+        preferredRect = rect
+        smoothedRect = rect
+        state = .tracking
+        lastSeenTimestamp = timestamp
+        lastObserved = timestamp
+        lostSince = nil
+        provisionalUntil = nil
+        settling = []
+        recentOthers.removeAll { Self.overlap($0.rect, rect) >= 0.2 }
+        knownOthers.removeAll { Self.overlap($0, rect) >= 0.2 }
+    }
+
+    /// An automatic choice: provisional for `searchSec`.
+    private mutating func choose(_ rect: CGRect, at timestamp: Double) {
+        update(basketRect: rect, timestamp: timestamp)
+        provisionalUntil = timestamp + searchSec
+    }
+
+    /// After a gap in the frames, moves every clock on by the gap, so a
+    /// pause doesn't use up the lost timeout, the home wait or the search.
+    private mutating func skipGap(before timestamp: Double) {
+        defer { lastObserved = timestamp }
+        guard let last = lastObserved, timestamp - last > Self.gapSec else { return }
+        let gap = timestamp - last
+        lastSeenTimestamp += gap
+        lostSince = lostSince.map { $0 + gap }
+        provisionalUntil = provisionalUntil.map { $0 + gap }
+        for i in recentOthers.indices { recentOthers[i].lastSeen += gap }
+    }
+
+    /// The boxes that count as hoops this frame: the strong ones, and weak
+    /// ones that have held one place for `weakSettleSec`.
+    private mutating func settle(_ valid: [Candidate], at t: Double) -> [CGRect] {
+        settling.removeAll { t - $0.lastSeen > Self.settleGapSec }
+        var accepted: [CGRect] = []
+        for candidate in valid {
+            if candidate.confidence >= strongConfidence {
+                accepted.append(candidate.rect)
+                continue
+            }
+            if let i = settling.indices.first(where: { Self.overlap(settling[$0].rect, candidate.rect) >= 0.3 }) {
+                guard Self.overlap(settling[i].anchor, candidate.rect) >= 0.3 else {
+                    // Drifted away from where it started: start again here.
+                    settling[i] = Settling(anchor: candidate.rect, rect: candidate.rect, since: t, lastSeen: t, hits: 1)
+                    continue
+                }
+                settling[i].rect = candidate.rect
+                settling[i].lastSeen = t
+                settling[i].hits += 1
+                if settling[i].hits >= 3, t - settling[i].since >= weakSettleSec { accepted.append(candidate.rect) }
+            } else {
+                settling.append(Settling(anchor: candidate.rect, rect: candidate.rect, since: t, lastSeen: t, hits: 1))
+            }
         }
-        others = seen
+        return accepted
+    }
+
+    private mutating func updateOthers(_ accepted: [CGRect], at t: Double) {
+        let current = smoothedRect
+        let seen = accepted.filter { rect in current.map { Self.overlap(rect, $0) < 0.2 } ?? true }
+        for rect in seen {
+            if let i = recentOthers.firstIndex(where: { Self.overlap($0.rect, rect) >= 0.3 }) {
+                recentOthers[i].lastSeen = t
+                // A box cut off at a tile's edge doesn't shrink it.
+                if Self.area(rect) >= 0.7 * Self.area(recentOthers[i].rect) { recentOthers[i].rect = rect }
+            } else {
+                recentOthers.append(Seen(rect: rect, lastSeen: t))
+            }
+        }
+        recentOthers.removeAll { other in
+            t - other.lastSeen > Self.otherHoldSec || current.map { Self.overlap(other.rect, $0) >= 0.2 } == true
+        }
         if state == .tracking { remember(seen) }
     }
 
@@ -155,40 +275,6 @@ nonisolated struct HoopRectSmoother: Sendable {
         if knownOthers.count > Self.maxKnownOthers { knownOthers.removeFirst(knownOthers.count - Self.maxKnownOthers) }
         // The tracked hoop isn't an "other" (a box that drifted onto it).
         if let current = smoothedRect { knownOthers.removeAll { Self.overlap($0, current) >= 0.2 } }
-    }
-
-    /// The player tapped this hoop: track it from now on.
-    mutating func prefer(_ rect: CGRect, at timestamp: Double) {
-        preferredRect = rect
-        smoothedRect = rect
-        state = .tracking
-        lastSeenTimestamp = timestamp
-        lostSince = nil
-        settling = []
-        others = []
-        knownOthers = []
-    }
-
-    /// The boxes that count as hoops this frame: the strong ones, and weak
-    /// ones that have held one place for `weakSettleSec`.
-    private mutating func settle(_ valid: [Candidate], at t: Double) -> [CGRect] {
-        settling.removeAll { t - $0.lastSeen > Self.settleGapSec }
-        var accepted: [CGRect] = []
-        for candidate in valid {
-            if candidate.confidence >= strongConfidence {
-                accepted.append(candidate.rect)
-                continue
-            }
-            if let i = settling.indices.first(where: { Self.overlap(settling[$0].rect, candidate.rect) >= 0.3 }) {
-                settling[i].rect = candidate.rect
-                settling[i].lastSeen = t
-                settling[i].hits += 1
-                if settling[i].hits >= 3, t - settling[i].since >= weakSettleSec { accepted.append(candidate.rect) }
-            } else {
-                settling.append(Settling(rect: candidate.rect, since: t, lastSeen: t, hits: 1))
-            }
-        }
-        return accepted
     }
 
     // MARK: - Building blocks
@@ -223,9 +309,11 @@ nonisolated struct HoopRectSmoother: Sendable {
         smoothedRect = nil
         lastSeenTimestamp = 0
         lostSince = nil
+        lastObserved = nil
+        provisionalUntil = nil
         preferredRect = nil
         settling = []
-        others = []
+        recentOthers = []
         knownOthers = []
     }
 
@@ -263,7 +351,11 @@ nonisolated struct HoopRectSmoother: Sendable {
     }
 
     private static func biggest(_ boxes: [CGRect]) -> CGRect? {
-        boxes.max { $0.width * $0.height < $1.width * $1.height }
+        boxes.max { area($0) < area($1) }
+    }
+
+    private static func area(_ rect: CGRect) -> Double {
+        Double(rect.width * rect.height)
     }
 
     private func ema(from a: CGRect, to b: CGRect, alpha: Double) -> CGRect {

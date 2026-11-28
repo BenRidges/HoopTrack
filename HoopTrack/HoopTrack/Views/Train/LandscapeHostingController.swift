@@ -31,6 +31,15 @@ final class LandscapeHostingController<Content: View>: UIHostingController<Conte
         Orientation.request(.landscape, from: view.window?.windowScene)
     }
 
+    override func viewIsAppearing(_ animated: Bool) {
+        super.viewIsAppearing(animated)
+        // The window and its scene exist from here: report the orientation
+        // before the session starts its camera, where possible.
+        if let scene = view.window?.windowScene {
+            LiveOrientation.report(scene.effectiveGeometry.interfaceOrientation)
+        }
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         // `view.window` is often still nil in viewWillAppear for an embedded

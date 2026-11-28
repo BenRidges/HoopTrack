@@ -362,7 +362,8 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
     }
 
     /// A crop around the hoop and the shot ball while a shot is in flight.
-    /// While no hoop is held (none found yet, or lost), every other frame is
+    /// While the hoop is still being chosen (none held, or one chosen a
+    /// moment ago: CourtCalibrationService.isSearching), every other frame is
     /// a zoomed tile of the search (DetectionRegion.searchTile): a near rim
     /// seen from low or to one side often only scores as a hoop with the
     /// extra pixels. Otherwise nil (full frame), so a new release anywhere is
@@ -373,7 +374,7 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
         if HoopTrack.CV.focusDuringShots, let ball = tracker.shotBallBox, let hoop = calibration.state.hoopRect {
             return DetectionRegion.around(hoop: hoop, ball: ball, frameWidth: width, frameHeight: height)
         }
-        guard HoopTrack.CV.tiledHoopSearch, !calibration.state.isTracking else { return nil }
+        guard HoopTrack.CV.tiledHoopSearch, calibration.isSearching else { return nil }
         searchIndex &+= 1
         return DetectionRegion.searchTile(frame: searchIndex, frameWidth: width, frameHeight: height)
     }

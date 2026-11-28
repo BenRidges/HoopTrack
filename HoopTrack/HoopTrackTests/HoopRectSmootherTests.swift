@@ -240,6 +240,70 @@ final class HoopRectSmootherTests: XCTestCase {
         assertRect(smoother.smoothedRect, moved)
     }
 
+    func test_observe_aBiggerHoopFoundWhileSearching_takesOver() {
+        // The far rim scores well everywhere; the near one only in a zoomed
+        // tile, a few frames later.
+        var smoother = HoopRectSmoother(searchSec: 1)
+        smoother.observe([Candidate(rect: far, confidence: 0.9)], at: 0)
+        assertRect(smoother.smoothedRect, far)
+        XCTAssertTrue(smoother.isSearching, "a fresh automatic choice is provisional")
+        smoother.observe([Candidate(rect: far, confidence: 0.9)], at: 1.0 / 60)
+        smoother.observe([Candidate(rect: near, confidence: 0.7)], at: 2.0 / 60)
+        assertRect(smoother.smoothedRect, near)
+        XCTAssertEqual(smoother.others, [far])
+    }
+
+    func test_observe_afterTheSearch_theChoiceStands() {
+        var smoother = HoopRectSmoother(searchSec: 1)
+        let t = feed(&smoother, [Candidate(rect: far, confidence: 0.9)], frames: 40)
+        XCTAssertFalse(smoother.isSearching)
+        smoother.observe([Candidate(rect: far, confidence: 0.9), Candidate(rect: near, confidence: 0.9)], at: t)
+        assertRect(smoother.smoothedRect, far)
+        XCTAssertEqual(smoother.others, [near], "offered to the player instead")
+    }
+
+    func test_observe_aSimilarSizedHoop_doesNotTakeOver() {
+        var smoother = HoopRectSmoother(searchSec: 1)
+        let other = CGRect(x: 0.1, y: 0.55, width: 0.065, height: 0.05)
+        smoother.observe([Candidate(rect: near, confidence: 0.9)], at: 0)
+        smoother.observe([Candidate(rect: other, confidence: 0.9)], at: 1.0 / 60)
+        assertRect(smoother.smoothedRect, near)
+    }
+
+    func test_others_areHeldAcrossFramesThatDontShowThem() {
+        // Tiles show part of the picture: the far hoop is missing from some
+        // frames, but the tap target mustn't blink.
+        var smoother = HoopRectSmoother()
+        smoother.observe([Candidate(rect: near, confidence: 0.9), Candidate(rect: far, confidence: 0.9)], at: 0)
+        smoother.observe([Candidate(rect: near, confidence: 0.9)], at: 0.1)
+        smoother.observe([Candidate(rect: near, confidence: 0.9)], at: 0.3)
+        XCTAssertEqual(smoother.others, [far])
+        smoother.observe([Candidate(rect: near, confidence: 0.9)], at: 0.7)
+        XCTAssertTrue(smoother.others.isEmpty, "gone for good")
+    }
+
+    func test_observe_weakBoxThatDriftsSteadily_neverCounts() {
+        var smoother = HoopRectSmoother()
+        for i in 0..<60 {
+            // Half a box width every frame or so: each frame overlaps the
+            // last, but it never stays anywhere (a person walking).
+            let rect = CGRect(x: 0.05 + 0.005 * Double(i), y: 0.3, width: 0.05, height: 0.05)
+            smoother.observe([Candidate(rect: rect, confidence: 0.35)], at: Double(i) / 60)
+        }
+        XCTAssertEqual(smoother.state, .looking)
+    }
+
+    func test_observe_aPause_doesNotUseUpTheWaitForTheHoop() {
+        var smoother = HoopRectSmoother(homeSec: 3)
+        smoother.observe([Candidate(rect: near, confidence: 0.8), Candidate(rect: far, confidence: 0.9)], at: 0)
+        // Someone stands in front of the near hoop, then the session is paused.
+        var t = feed(&smoother, [Candidate(rect: far, confidence: 0.9)], frames: 30, from: 1.0 / 30)
+        XCTAssertEqual(smoother.state, .lost)
+        t += 30   // paused for half a minute: no frames
+        smoother.observe([Candidate(rect: far, confidence: 0.9)], at: t)
+        assertRect(smoother.smoothedRect, near, "the far hoop still waits its turn")
+    }
+
     func test_prefer_tracksThePlayersHoop_andNeverSwapsItAutomatically() {
         var smoother = HoopRectSmoother(homeSec: 3)
         smoother.observe([Candidate(rect: far, confidence: 0.9), Candidate(rect: near, confidence: 0.9)], at: 0)

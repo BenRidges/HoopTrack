@@ -37,6 +37,7 @@ nonisolated enum ShotReplay {
         var meter = NetMotionMeter()
         var check = NetCheck<Void>()
         var pauseClock = PauseClock(pauses)
+        var hoopEvents = HoopEvents()
         var calls: [Call] = []
 
         func add(_ call: NetCheck<Void>.Call) {
@@ -54,8 +55,14 @@ nonisolated enum ShotReplay {
                 if let call = check.flush(meter: meter) { add(call) }
                 meter.reset()
             }
-            if pause.inside { continue }
-            switch applyHoopEvents(of: entry, to: &smoother) {
+            if pause.inside {
+                // The app processed it (it logs nothing while paused), so a
+                // turn or pick on it still happened. The pause already reset
+                // the tracker and settled the net check.
+                _ = hoopEvents.apply(entry, to: &smoother)
+                continue
+            }
+            switch hoopEvents.apply(entry, to: &smoother) {
             case .reoriented:
                 // CVPipeline.reorient(): as a pause starting, plus a new hoop search.
                 tracker.reset()
@@ -155,18 +162,34 @@ nonisolated enum ShotReplay {
         case picked
     }
 
-    /// Applies a logged turn or hoop pick to `smoother` as the app did.
-    static func applyHoopEvents(of entry: DetectionLogEntry, to smoother: inout HoopRectSmoother) -> HoopEvent? {
+    /// Applies a logged turn or hoop pick to `smoother` as the app did. A
+    /// turn clears a pick logged before it, so with both on one entry the
+    /// turn came first. The app applied a pick at the time of the frame
+    /// before (its `lastFrameTime`): pass that as `previousTime`.
+    static func applyHoopEvents(of entry: DetectionLogEntry, previousTime: Double? = nil,
+                                to smoother: inout HoopRectSmoother) -> HoopEvent? {
         var event: HoopEvent?
         if entry.reoriented == true {
             smoother.reset()
             event = .reoriented
         }
         if let pick = entry.hoopPick.flatMap(rect) {
-            smoother.prefer(pick, at: entry.timestampSec)
+            smoother.prefer(pick, at: previousTime ?? entry.timestampSec)
             if event == nil { event = .picked }
         }
         return event
+    }
+
+    /// Runs `applyHoopEvents` over a log in time order, remembering the
+    /// previous entry's time. Every replay loop feeds it every entry,
+    /// including ones it otherwise skips.
+    nonisolated struct HoopEvents {
+        private var previousTime: Double?
+
+        mutating func apply(_ entry: DetectionLogEntry, to smoother: inout HoopRectSmoother) -> HoopEvent? {
+            defer { previousTime = entry.timestampSec }
+            return ShotReplay.applyHoopEvents(of: entry, previousTime: previousTime, to: &smoother)
+        }
     }
 
     /// The ball candidates the tracker was given on this frame (older logs:

@@ -146,9 +146,12 @@ the rim on Ben's first gym test):
   (over 0.45 in only 18–27% of frames), while far rims scored 0.8, so the
   app locked onto a hoop nobody was shooting at. Weak boxes (≥ 0.25) now
   count once they've held still for 0.4 s, and keep a hoop being tracked.
-- While no hoop is held, every other frame is one of three zoomed tiles
-  (`DetectionRegion.searchTile`): twice the pixels per rim, and the near
-  rims passed 0.45 in 99% of samples.
+- While no hoop is held, and for a second after one is chosen, every
+  other frame is one of three zoomed tiles (`DetectionRegion.searchTile`):
+  twice the pixels per rim, and the near rims passed 0.45 in 99% of
+  samples. A choice is provisional for that second: a clearly bigger hoop
+  found meanwhile (usually the near one, in its tile) takes over, so a
+  strong far rim seen on the first frame doesn't win by being first.
 - The other hoops in view are drawn as dashed brackets; tapping one tracks
   it and it's never swapped automatically. That's the fix for a camera set
   up under one hoop to film shots at another.

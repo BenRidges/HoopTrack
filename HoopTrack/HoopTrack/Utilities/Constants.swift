@@ -55,9 +55,15 @@ nonisolated enum HoopTrack {
         /// front of the near rim). A box where no hoop was seen before means
         /// the phone moved, and is taken at once.
         static let hoopHomeSec: Double = 3
-        /// While no hoop is held, alternate full frames with zoomed tiles
-        /// (DetectionRegion.searchTiles): twice the pixels per rim. Near rims
-        /// in Ben's gym went from passing 0.45 in 18–27% of frames to 99%.
+        /// A hoop chosen automatically is provisional for this long: a
+        /// clearly bigger one found meanwhile (the near hoop, often only
+        /// scoring as a hoop in a zoomed tile) takes over. Long enough for
+        /// several rounds of tiles even when detection is halved for heat.
+        static let hoopSearchSec: Double = 1.0
+        /// While no hoop is held, or the choice is provisional, alternate
+        /// full frames with zoomed tiles (DetectionRegion.searchTile): twice
+        /// the pixels per rim. Near rims in Ben's gym went from passing 0.45
+        /// in 18–27% of frames to 99%.
         static let tiledHoopSearch = true
         /// Shots below this confidence are flagged for review in the summary.
         static let lowConfidence: Double = 0.6

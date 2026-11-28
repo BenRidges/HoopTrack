@@ -92,10 +92,12 @@ final class ShotReplayTests: XCTestCase {
 
     func test_replay_olderLogs_fallBackToTheTopBasket() {
         // Before every basket was logged only `rb` was there: the replay
-        // then sees the far hoop on top on the first frame and locks on.
+        // sees the far hoop on top on the first frame and takes it, then the
+        // bigger near hoop on the next and moves to it while the choice is
+        // still provisional (HoopRectSmoother.searchSec).
         let log = twoHoopLog(logEveryBasket: false)
         XCTAssertEqual(ShotReplay.hoops(in: log[0]), [CGRect(x: 0.80, y: 0.60, width: 0.04, height: 0.04)])
-        XCTAssertNotEqual(ShotReplay.run(log).map(\.result), [.make])
+        XCTAssertEqual(ShotReplay.run(log).map(\.result), [.make])
     }
 
     func test_replay_logEndingWhileACallWaitsForTheNet_stillCountsIt() {

@@ -24,6 +24,8 @@ app is known or likely to have gone wrong:
     unsure       near a call flagged for review
     flicker      the ball detection dropped out for a few frames
     weak_box     a box under --min-confidence was dropped from the labels
+    partial      the boxes came from a crop (a hoop search tile, or the crop
+                 around a shot): anything outside it is missing, not background
 
 Sessions are split into train and val whole (by a hash of the session id),
 so near-identical frames from one session never land on both sides.
@@ -43,7 +45,7 @@ from pathlib import Path
 
 CLASSES = ["ball", "basket", "person"]   # same order as the bundled model
 NEAR_SHOT_SEC = 1.5                       # frames this close to a shot inherit its reasons
-REASON_WEIGHT = {"corrected": 4, "undone": 3, "by_hand": 3, "unsure": 2, "flicker": 2, "weak_box": 1}
+REASON_WEIGHT = {"partial": 5, "corrected": 4, "undone": 3, "by_hand": 3, "unsure": 2, "flicker": 2, "weak_box": 1}
 
 
 def find_sessions(roots):
@@ -174,6 +176,8 @@ def main():
                 reasons.append("flicker")
             if weak:
                 reasons.append("weak_box")
+            if frame.get("detection_region"):
+                reasons.append("partial")
             priority = sum(REASON_WEIGHT[r] for r in reasons)
 
             shutil.copy2(image, out / "images" / split / f"{name}.jpg")
