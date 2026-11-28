@@ -128,6 +128,10 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
     // Hoop search and picks
     /// Frames detected while no hoop is held, for DetectionRegion.searchTile.
     nonisolated(unsafe) private var searchIndex = 0
+    /// Frames detected between shots with the hoop held, for
+    /// DetectionRegion.idleTile, and the balls that tile has to hold.
+    nonisolated(unsafe) private var idleIndex = 0
+    nonisolated(unsafe) private var inPlay = BallsInPlay()
     nonisolated(unsafe) private var lastFrameTime: Double = 0
     nonisolated(unsafe) private var lastOtherHoops: [CGRect] = []
     nonisolated(unsafe) private var lastOtherHoopsPublish: Double = 0
@@ -188,6 +192,7 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
                                  result: call.result, confidence: call.confidence))
         }
         tracker.reset()
+        inPlay.reset()
         calibration.reset()
         net.reset()
         netCheck.drop()
@@ -207,6 +212,7 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
         queue.async { [self] in
             guard !isStopped else { return }
             tracker.reset()
+            inPlay.reset()
             pendingEstimate = nil
             if let call = netCheck.flush(meter: net.meter) { publish(call) }
             net.reset()
@@ -227,6 +233,7 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
             guard !isStopped, rect.width > 0, rect.height > 0 else { return }
             calibration.prefer(rect, timestamp: lastFrameTime)
             tracker.reset()
+            inPlay.reset()
             pendingEstimate = nil
             logHoopPick = rect
             publishHoop(now: lastFrameTime, force: true)
@@ -250,6 +257,7 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
         if isPaused {
             if !wasPaused {
                 tracker.reset()
+                inPlay.reset()
                 pendingEstimate = nil
                 // A call already made stands; it just can't wait for the net.
                 if let call = netCheck.flush(meter: net.meter) { publish(call) }
@@ -286,6 +294,7 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
         let event = tracker.update(balls: scene.balls.map(\.boundingBox),
                                    hoop: calibration.state.hoopRect,
                                    time: now)
+        inPlay.update(tracker.ballsInPlay, at: now, aspect: tracker.aspect)
         var published: [NetCheck<CourtPositionEstimator.Estimate?>.Call] = []
         switch event {
         case .started(let release):
@@ -366,17 +375,25 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
     /// moment ago: CourtCalibrationService.isSearching), every other frame is
     /// a zoomed tile of the search (DetectionRegion.searchTile): a near rim
     /// seen from low or to one side often only scores as a hoop with the
-    /// extra pixels. Otherwise nil (full frame), so a new release anywhere is
-    /// still seen.
+    /// extra pixels. Between shots with the hoop held, every other frame is
+    /// the tile holding the hoop while every ball in play is well inside it
+    /// (DetectionRegion.idleTile); otherwise nil (full frame), so a new
+    /// release anywhere is still seen. AppPipeline.region mirrors this.
     private func focusRegion(for buffer: CMSampleBuffer) -> CGRect? {
         guard let pixels = CMSampleBufferGetImageBuffer(buffer) else { return nil }
         let width = Double(CVPixelBufferGetWidth(pixels)), height = Double(CVPixelBufferGetHeight(pixels))
         if HoopTrack.CV.focusDuringShots, let ball = tracker.shotBallBox, let hoop = calibration.state.hoopRect {
             return DetectionRegion.around(hoop: hoop, ball: ball, frameWidth: width, frameHeight: height)
         }
-        guard HoopTrack.CV.tiledHoopSearch, calibration.isSearching else { return nil }
-        searchIndex &+= 1
-        return DetectionRegion.searchTile(frame: searchIndex, frameWidth: width, frameHeight: height)
+        if HoopTrack.CV.tiledHoopSearch, calibration.isSearching {
+            searchIndex &+= 1
+            return DetectionRegion.searchTile(frame: searchIndex, frameWidth: width, frameHeight: height)
+        }
+        guard HoopTrack.CV.idleHoopTile, !calibration.isSearching, !tracker.isTrackingShot,
+              let hoop = calibration.state.hoopRect else { return nil }
+        idleIndex &+= 1
+        return DetectionRegion.idleTile(frame: idleIndex, hoop: hoop, balls: inPlay.balls,
+                                        frameWidth: width, frameHeight: height)
     }
 
     private func makeShot(from outcome: ShotTracker.Outcome,

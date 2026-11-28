@@ -65,6 +65,14 @@ nonisolated enum HoopTrack {
         /// the pixels per rim. Near rims in Ben's gym went from passing 0.45
         /// in 18–27% of frames to 99%.
         static let tiledHoopSearch = true
+        /// Between shots, once the hoop is held, every other frame is the
+        /// zoomed tile holding the hoop, while every ball in play is well
+        /// inside it (DetectionRegion.idleTile, BallsInPlay). A far shot's
+        /// ball near rim height is ~20 px wide at 720p; on Ben's gym clip the
+        /// full frame found it in ~27% of frames before a shot and the tile in
+        /// ~55%. Without the guard (tile on every other frame whatever the
+        /// balls do) a shot from outside the tile started late and was lost.
+        static let idleHoopTile = true
         /// Shots below this confidence are flagged for review in the summary.
         static let lowConfidence: Double = 0.6
         /// While a shot is in flight, detect in a crop around the hoop and the

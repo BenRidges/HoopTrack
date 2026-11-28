@@ -339,6 +339,27 @@ nonisolated struct ShotTracker: Sendable {
         isTrackingShot ? history.last?.box : nil
     }
 
+    /// Between shots: the latest box of each ball that may be in play, i.e.
+    /// every ball being tracked except one that has sat still (seen for at
+    /// least `stillSec`, and not moved its own diameter in that time). What
+    /// sits still is the picture (a ball on a mural or a rack, a light) or a
+    /// ball nobody's touching; a ball just found may be the one about to be
+    /// shot. CVPipeline only zooms in on the hoop while these are all inside
+    /// the zoomed view (DetectionRegion.idleTile).
+    var ballsInPlay: [CGRect] {
+        guard case .idle = phase else { return [] }
+        let stillSec = 0.5
+        return candidates.compactMap { track -> CGRect? in
+            guard let first = track.first, let last = track.last else { return nil }
+            // Over the last `stillSec` only: a track can pass from a ball
+            // onto something it went by.
+            let moved = track.reversed().prefix { last.time - $0.time <= stillSec }
+                .map { distance(from: $0, to: last.box) }.max() ?? 0
+            let still = last.time - first.time >= stillSec && moved <= diameter(of: last.box)
+            return still ? nil : last.box
+        }
+    }
+
     mutating func reset() {
         phase = .idle
         history = []

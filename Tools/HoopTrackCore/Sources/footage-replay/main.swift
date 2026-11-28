@@ -15,7 +15,7 @@
 //
 //   swift run footage-replay VIEWS.jsonl OUT_DIR [--meta META.json] [--labels LABELS.csv]
 //                            [--segment NAME ...] [--old-app] [--no-tiles] [--no-weak]
-//                            [--no-provisional] [--no-crop] [--idle full|hoop-tile|alternate|cycle]
+//                            [--no-provisional] [--no-crop] [--idle guarded|full|hoop-tile|alternate|cycle]
 //                            [--tap SEGMENT=x,y ...]
 //
 // VIEWS.jsonl: one line per frame, in time order:
@@ -66,7 +66,7 @@ let noTiles = flag("--no-tiles") || oldApp
 let noWeak = flag("--no-weak") || oldApp
 let noProvisional = flag("--no-provisional") || oldApp
 let noCrop = flag("--no-crop")
-let idleRegion = option("--idle").flatMap(IdleRegion.init(rawValue:)) ?? .full
+let idleRegion = option("--idle").flatMap(IdleRegion.init(rawValue:)) ?? .app
 /// --tap SEGMENT=x,y: the player taps the other-hoop bracket at this point
 /// (Vision-normalised) as soon as the app offers one there.
 var taps: [String: CGPoint] = [:]

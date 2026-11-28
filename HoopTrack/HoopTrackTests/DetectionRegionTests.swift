@@ -104,4 +104,76 @@ final class DetectionRegionTests: XCTestCase {
     func test_searchTile_noFrameSize_isNil() {
         XCTAssertNil(DetectionRegion.searchTile(frame: 1, frameWidth: 0, frameHeight: 720))
     }
+
+    // MARK: - Between shots
+
+    /// A ball `px` pixels across at (x, y), square in pixels.
+    private func ball(_ x: Double, _ y: Double, px: Double = 20) -> CGRect {
+        CGRect(x: x - px / width / 2, y: y - px / height / 2, width: px / width, height: px / height)
+    }
+
+    func test_hoopTile_isTheTileCentredNearestTheHoop() throws {
+        let middle = try XCTUnwrap(DetectionRegion.searchTile(frame: 3, frameWidth: width, frameHeight: height))
+        XCTAssertEqual(DetectionRegion.hoopTile(hoop: hoop, frameWidth: width, frameHeight: height), middle)
+        let left = CGRect(x: 0.26, y: 0.6, width: 0.04, height: 0.04)
+        XCTAssertEqual(DetectionRegion.hoopTile(hoop: left, frameWidth: width, frameHeight: height),
+                       DetectionRegion.searchTile(frame: 1, frameWidth: width, frameHeight: height))
+    }
+
+    func test_idleTile_evenFramesUseTheFullFrame() {
+        for frame in [0, 2, 4] {
+            XCTAssertNil(DetectionRegion.idleTile(frame: frame, hoop: hoop, balls: [], frameWidth: width, frameHeight: height))
+        }
+    }
+
+    func test_idleTile_oddFrames_hoopTile_whileEveryBallInPlayIsInsideIt() throws {
+        let tile = try XCTUnwrap(DetectionRegion.hoopTile(hoop: hoop, frameWidth: width, frameHeight: height))
+        XCTAssertEqual(DetectionRegion.idleTile(frame: 1, hoop: hoop, balls: [], frameWidth: width, frameHeight: height), tile)
+        XCTAssertEqual(DetectionRegion.idleTile(frame: 3, hoop: hoop, balls: [ball(0.55, 0.5), ball(0.4, 0.3)],
+                                                frameWidth: width, frameHeight: height), tile)
+    }
+
+    func test_idleTile_fullFrameWhileABallInPlayIsOutsideTheTile() {
+        // The shooter off to the side: in the tile the ball would vanish on
+        // every other frame.
+        XCTAssertNil(DetectionRegion.idleTile(frame: 1, hoop: hoop, balls: [ball(0.55, 0.5), ball(0.85, 0.5)],
+                                              frameWidth: width, frameHeight: height))
+        // Below the tile (it's 640 of the frame's 720 px).
+        XCTAssertNil(DetectionRegion.idleTile(frame: 1, hoop: hoop, balls: [ball(0.5, 0.03)],
+                                              frameWidth: width, frameHeight: height))
+    }
+
+    func test_idleTile_aBallNearTheTilesEdge_countsAsOutside() {
+        // 20 px ball, 25 px inside the tile's right edge (x 0.75): next frame
+        // it may be across, and a box cut by the edge is off-centre.
+        XCTAssertNil(DetectionRegion.idleTile(frame: 1, hoop: hoop, balls: [ball(0.75 - 25 / width, 0.5)],
+                                              frameWidth: width, frameHeight: height))
+        XCTAssertNotNil(DetectionRegion.idleTile(frame: 1, hoop: hoop, balls: [ball(0.75 - 60 / width, 0.5)],
+                                                 frameWidth: width, frameHeight: height))
+    }
+
+    func test_ballsInPlay_remembersABallNearTheLensForASecond() {
+        // 64 px at 1280: 32 px of the letterboxed full frame's 640.
+        var inPlay = BallsInPlay()
+        let near = ball(0.85, 0.3, px: 64)
+        inPlay.update([near], at: 10, aspect: width / height)
+        XCTAssertTrue(inPlay.balls.contains(near))
+        // Hidden behind the shooter's head: still kept in view.
+        inPlay.update([], at: 10.9, aspect: width / height)
+        XCTAssertEqual(inPlay.balls, [near])
+        inPlay.update([], at: 11.1, aspect: width / height)
+        XCTAssertEqual(inPlay.balls, [])
+    }
+
+    func test_ballsInPlay_aFarBallCountsOnlyWhileTracked() {
+        var inPlay = BallsInPlay()
+        let far = ball(0.85, 0.3, px: 20)
+        inPlay.update([far], at: 10, aspect: width / height)
+        XCTAssertEqual(inPlay.balls, [far])
+        inPlay.update([], at: 10.03, aspect: width / height)
+        XCTAssertEqual(inPlay.balls, [])
+        inPlay.update([ball(0.85, 0.3, px: 64)], at: 10.06, aspect: width / height)
+        inPlay.reset()
+        XCTAssertEqual(inPlay.balls, [])
+    }
 }

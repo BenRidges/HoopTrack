@@ -40,7 +40,7 @@ usage: shot-sim [--scenario NAMES] [--shots N] [--seed S] [--dump DIR] [--trace]
   --dump       write <DIR>/<scenario>/detections.jsonl, labels.csv (for shot-eval) and truth.csv
   --trace      explain what the tracker did for each failure (up to --trace-limit per scenario, default 6)
   --no-net     score the tracker alone, without the net check (shot-eval --no-net)
-  --idle       where to detect between shots: full (the app), hoop-tile, alternate, cycle
+  --idle       where to detect between shots: guarded (the app), full, hoop-tile, alternate, cycle
   --kinds      per shot kind breakdown under each row
   --net-stats  net swing (NetMotionMeter) after true makes and misses, to check the net model
   --live       score the calls the app's own pipeline published while the log was written,
@@ -64,7 +64,7 @@ let dumpDir = option("--dump")
 let traceLimit = Int(option("--trace-limit") ?? "6") ?? 6
 let trace = flag("--trace")
 let useNet = !flag("--no-net")
-let idleRegion = option("--idle").flatMap(IdleRegion.init(rawValue:)) ?? .full
+let idleRegion = option("--idle").flatMap(IdleRegion.init(rawValue:)) ?? .app
 let kinds = flag("--kinds")
 let netStats = flag("--net-stats")
 let live = flag("--live")
