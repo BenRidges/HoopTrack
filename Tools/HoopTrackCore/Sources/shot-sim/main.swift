@@ -40,6 +40,7 @@ usage: shot-sim [--scenario NAMES] [--shots N] [--seed S] [--dump DIR] [--trace]
   --dump       write <DIR>/<scenario>/detections.jsonl, labels.csv (for shot-eval) and truth.csv
   --trace      explain what the tracker did for each failure (up to --trace-limit per scenario, default 6)
   --no-net     score the tracker alone, without the net check (shot-eval --no-net)
+  --idle       where to detect between shots: full (the app), hoop-tile, alternate, cycle
   --kinds      per shot kind breakdown under each row
   --net-stats  net swing (NetMotionMeter) after true makes and misses, to check the net model
   --live       score the calls the app's own pipeline published while the log was written,
@@ -63,6 +64,7 @@ let dumpDir = option("--dump")
 let traceLimit = Int(option("--trace-limit") ?? "6") ?? 6
 let trace = flag("--trace")
 let useNet = !flag("--no-net")
+let idleRegion = option("--idle").flatMap(IdleRegion.init(rawValue:)) ?? .full
 let kinds = flag("--kinds")
 let netStats = flag("--net-stats")
 let live = flag("--live")
@@ -87,7 +89,7 @@ var totals = ShotEvaluation.Report()
 var phantomMinutes = 0.0, phantomCount = 0
 let started = Date()
 for scenario in scenarios {
-    let run = Simulator.run(scenario, shots: shots, seed: seed)
+    let run = Simulator.run(scenario, shots: shots, seed: seed, idleRegion: idleRegion)
     let calls = live ? run.liveCalls : Benchmark.calls(run, netCheck: useNet)
     let score = Benchmark.score(run, calls: calls)
     print(Benchmark.row(score))

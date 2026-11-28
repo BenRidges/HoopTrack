@@ -600,12 +600,12 @@ nonisolated struct ShotTracker: Sendable {
             firstAfterHold = i + 1
         }
         firstAfterHold = min(firstAfterHold, run.count - 1)
-        var releaseIndex = firstAfterHold
-        var fastest = -Double.infinity
-        for i in firstAfterHold..<run.count {
-            let v = upwardSpeed(at: i, in: run)
-            if v > fastest { fastest = v; releaseIndex = i }
-        }
+        // Ties (to rounding) go to the earliest: that's where the hands let
+        // go, and it keeps the choice the same on every platform's maths.
+        let speeds = (firstAfterHold..<run.count).map { upwardSpeed(at: $0, in: run) }
+        let fastest = speeds.max() ?? 0
+        let releaseIndex = firstAfterHold
+            + (speeds.firstIndex { $0 >= fastest - 1e-9 * max(1, abs(fastest)) } ?? 0)
         // The shorter side: motion blur stretches the box along the ball's
         // path (mostly upwards), which would make the ball look bigger and
         // so closer than it is.

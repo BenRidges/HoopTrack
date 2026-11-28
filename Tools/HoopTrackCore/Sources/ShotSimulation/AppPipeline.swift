@@ -20,36 +20,83 @@ extension Box {
     init(_ r: CGRect) { self.init(minX: Double(r.minX), minY: Double(r.minY), width: Double(r.width), height: Double(r.height)) }
 }
 
+/// Where to detect between shots, once the hoop is held (footage-replay
+/// compares these; the app does `.full`).
+enum IdleRegion: String, Sendable, CaseIterable {
+    /// The whole frame, every frame.
+    case full
+    /// The search tile that holds the hoop, every frame (2x the pixels).
+    case hoopTile = "hoop-tile"
+    /// The full frame and the hoop's tile in turn.
+    case alternate
+    /// The full frame and each search tile in turn (as while searching).
+    case cycle
+}
+
 struct AppPipeline {
     private(set) var tracker: ShotTracker
-    private var smoother = HoopRectSmoother()
+    private var smoother: HoopRectSmoother
     private var net = NetWatch()
     private var check = NetCheck<Void>()
     /// CVPipeline.searchIndex: frames detected while the hoop is being chosen.
     private var searchIndex = 0
     let frameWidth: Double
     let frameHeight: Double
+    /// HoopTrack.CV.tiledHoopSearch / focusDuringShots, switchable to
+    /// compare (footage-replay).
+    let tiledSearch: Bool
+    let focusDuringShots: Bool
+    let idleRegion: IdleRegion
+    private var idleIndex = 0
     /// Calls as the app would have published them (after the net check).
     private(set) var published: [ShotReplay.Call] = []
 
-    init(aspect: Double = 16.0 / 9.0, frameWidth: Double = 1280, frameHeight: Double = 720) {
+    init(aspect: Double = 16.0 / 9.0, frameWidth: Double = 1280, frameHeight: Double = 720,
+         smoother: HoopRectSmoother = HoopRectSmoother(),
+         tiledSearch: Bool = HoopTrack.CV.tiledHoopSearch,
+         focusDuringShots: Bool = HoopTrack.CV.focusDuringShots,
+         idleRegion: IdleRegion = .full) {
         tracker = ShotTracker(aspect: aspect)
         self.frameWidth = frameWidth
         self.frameHeight = frameHeight
+        self.smoother = smoother
+        self.tiledSearch = tiledSearch
+        self.focusDuringShots = focusDuringShots
+        self.idleRegion = idleRegion
     }
 
     /// The hoop as CourtCalibrationService reports it (last-known while lost).
     var calibratedHoop: CGRect? { smoother.state == .looking ? nil : smoother.smoothedRect }
+    var hoopState: HoopRectSmoother.State { smoother.state }
 
     /// CVPipeline.focusRegion: a crop while a shot is in flight; while the
     /// hoop is being chosen, a search tile on every other frame.
     mutating func region() -> CGRect? {
-        if HoopTrack.CV.focusDuringShots, let ball = tracker.shotBallBox, let hoop = calibratedHoop {
+        if focusDuringShots, let ball = tracker.shotBallBox, let hoop = calibratedHoop {
             return DetectionRegion.around(hoop: hoop, ball: ball, frameWidth: frameWidth, frameHeight: frameHeight)
         }
-        guard HoopTrack.CV.tiledHoopSearch, smoother.isSearching else { return nil }
-        searchIndex &+= 1
-        return DetectionRegion.searchTile(frame: searchIndex, frameWidth: frameWidth, frameHeight: frameHeight)
+        if tiledSearch, smoother.isSearching {
+            searchIndex &+= 1
+            return DetectionRegion.searchTile(frame: searchIndex, frameWidth: frameWidth, frameHeight: frameHeight)
+        }
+        guard let hoop = calibratedHoop else { return nil }
+        idleIndex &+= 1
+        switch idleRegion {
+        case .full:
+            return nil
+        case .hoopTile:
+            return hoopTile(hoop)
+        case .alternate:
+            return idleIndex % 2 == 1 ? hoopTile(hoop) : nil
+        case .cycle:
+            return DetectionRegion.searchTile(frame: idleIndex, frameWidth: frameWidth, frameHeight: frameHeight)
+        }
+    }
+
+    /// The search tile whose centre is nearest the hoop's.
+    private func hoopTile(_ hoop: CGRect) -> CGRect? {
+        [1, 3, 5].compactMap { DetectionRegion.searchTile(frame: $0, frameWidth: frameWidth, frameHeight: frameHeight) }
+            .min { abs($0.midX - hoop.midX) < abs($1.midX - hoop.midX) }
     }
 
     /// The hoop NetWatch should sample under this frame.

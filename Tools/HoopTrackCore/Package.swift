@@ -15,6 +15,7 @@
 //   swift test                         run the pure-logic tests
 //   swift run shot-eval <log> [labels] replay a session's detection log
 //   swift run shot-sim                 benchmark make/miss on simulated shots
+//   swift run footage-replay <views>…  the app's pipeline on a real clip's detections
 //   swift run cv-replay <video> …      (macOS) run the live pipeline on a video
 //
 // Sources/HoopTrack/Capture holds the app's camera-side files (CVPipeline,
@@ -48,6 +49,9 @@ var targets: [Target] = [
                       swiftSettings: [.swiftLanguageMode(.v5)]),
     .testTarget(name: "ShotSimulationTests", dependencies: ["ShotSimulation", "HoopTrack"],
                 swiftSettings: [.swiftLanguageMode(.v5)]),
+    // The app's per-frame pipeline on a real clip's precomputed detections.
+    .executableTarget(name: "footage-replay", dependencies: ["ShotSimulation", "HoopTrack"],
+                      swiftSettings: [.swiftLanguageMode(.v5)]),
 ]
 
 if onMac {
