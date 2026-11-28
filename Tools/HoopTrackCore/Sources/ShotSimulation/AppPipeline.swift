@@ -20,8 +20,9 @@ extension Box {
     init(_ r: CGRect) { self.init(minX: Double(r.minX), minY: Double(r.minY), width: Double(r.width), height: Double(r.height)) }
 }
 
-/// Where to detect between shots, once the hoop is held (footage-replay
-/// compares these; the app does `.full`).
+/// Where to detect between shots, once the hoop is held (footage-replay and
+/// shot-sim compare these; the app does `.guarded`, or `.full` with
+/// HoopTrack.CV.idleHoopTile off).
 enum IdleRegion: String, Sendable, CaseIterable {
     /// The whole frame, every frame.
     case full
@@ -31,6 +32,12 @@ enum IdleRegion: String, Sendable, CaseIterable {
     case alternate
     /// The full frame and each search tile in turn (as while searching).
     case cycle
+    /// As `alternate`, but the full frame whenever a ball in play is not
+    /// well inside the hoop's tile (DetectionRegion.idleTile, BallsInPlay).
+    case guarded
+
+    /// What the app does.
+    static let app: IdleRegion = HoopTrack.CV.idleHoopTile ? .guarded : .full
 }
 
 struct AppPipeline {
@@ -47,7 +54,9 @@ struct AppPipeline {
     let tiledSearch: Bool
     let focusDuringShots: Bool
     let idleRegion: IdleRegion
+    /// CVPipeline.idleIndex and inPlay.
     private var idleIndex = 0
+    private var inPlay = BallsInPlay()
     /// A pick to log on the next frame (CVPipeline.logHoopPick).
     private var pendingPick: CGRect?
     private var lastTime: Double?
@@ -58,7 +67,7 @@ struct AppPipeline {
          smoother: HoopRectSmoother = HoopRectSmoother(),
          tiledSearch: Bool = HoopTrack.CV.tiledHoopSearch,
          focusDuringShots: Bool = HoopTrack.CV.focusDuringShots,
-         idleRegion: IdleRegion = .full) {
+         idleRegion: IdleRegion = .app) {
         tracker = ShotTracker(aspect: aspect)
         self.frameWidth = frameWidth
         self.frameHeight = frameHeight
@@ -78,11 +87,13 @@ struct AppPipeline {
     mutating func preferHoop(_ rect: CGRect) {
         smoother.prefer(rect, at: lastTime ?? 0)
         tracker.reset()
+        inPlay.reset()
         pendingPick = rect
     }
 
     /// CVPipeline.focusRegion: a crop while a shot is in flight; while the
-    /// hoop is being chosen, a search tile on every other frame.
+    /// hoop is being chosen, a search tile on every other frame; between
+    /// shots, per `idleRegion`.
     mutating func region() -> CGRect? {
         if focusDuringShots, let ball = tracker.shotBallBox, let hoop = calibratedHoop {
             return DetectionRegion.around(hoop: hoop, ball: ball, frameWidth: frameWidth, frameHeight: frameHeight)
@@ -92,9 +103,16 @@ struct AppPipeline {
             return DetectionRegion.searchTile(frame: searchIndex, frameWidth: frameWidth, frameHeight: frameHeight)
         }
         guard let hoop = calibratedHoop else { return nil }
+        if idleRegion == .guarded {
+            // As CVPipeline: only with the hoop held, and never mid-shot.
+            guard !smoother.isSearching, !tracker.isTrackingShot else { return nil }
+            idleIndex &+= 1
+            return DetectionRegion.idleTile(frame: idleIndex, hoop: hoop, balls: inPlay.balls,
+                                            frameWidth: frameWidth, frameHeight: frameHeight)
+        }
         idleIndex &+= 1
         switch idleRegion {
-        case .full:
+        case .full, .guarded:
             return nil
         case .hoopTile:
             return hoopTile(hoop)
@@ -107,8 +125,7 @@ struct AppPipeline {
 
     /// The search tile whose centre is nearest the hoop's.
     private func hoopTile(_ hoop: CGRect) -> CGRect? {
-        [1, 3, 5].compactMap { DetectionRegion.searchTile(frame: $0, frameWidth: frameWidth, frameHeight: frameHeight) }
-            .min { abs($0.midX - hoop.midX) < abs($1.midX - hoop.midX) }
+        DetectionRegion.hoopTile(hoop: hoop, frameWidth: frameWidth, frameHeight: frameHeight)
     }
 
     /// The hoop NetWatch should sample under this frame.
@@ -127,6 +144,7 @@ struct AppPipeline {
         let activity = net.observe(points.isEmpty ? nil : luma(points), at: time)
 
         let event = tracker.update(balls: scene.balls.map { $0.box.cgRect }, hoop: calibratedHoop, time: time)
+        inPlay.update(tracker.ballsInPlay, at: time, aspect: tracker.aspect)
         var calls: [NetCheck<Void>.Call] = []
         switch event {
         case .started:

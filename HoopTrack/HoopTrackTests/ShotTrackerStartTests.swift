@@ -326,4 +326,36 @@ final class ShotTrackerStartTests: XCTestCase {
         XCTAssertEqual(starts(events).count, 1)
         XCTAssertEqual(outcomes(events).count, 1)
     }
+
+    // MARK: - Balls in play (where CVPipeline detects between shots)
+
+    func test_ballsInPlay_leavesOutWhatSitsStill_keepsWhatMoves() {
+        // A ball on a mural, and a ball being dribbled (3 diameters up and
+        // down at 2 Hz).
+        var tracker = ShotTracker()
+        let mural = ball(0.15, 0.50), dribbled = { (t: Double) in self.ball(0.70, 0.35 + 0.16 * abs(sin(2 * .pi * t))) }
+        _ = run(duration: 0.3, fps: 30, tracker: &tracker) { [mural, dribbled($0)] }
+        // Both just found: either could be the ball about to be shot.
+        XCTAssertEqual(tracker.ballsInPlay.count, 2)
+        _ = run(from: 0.3333, duration: 0.7, fps: 30, tracker: &tracker) { [mural, dribbled($0)] }
+        XCTAssertEqual(tracker.ballsInPlay.count, 1)
+        XCTAssertEqual(Double(tracker.ballsInPlay.first?.midX ?? 0), 0.70, accuracy: 1e-9)
+    }
+
+    func test_ballsInPlay_aBallThatStops_isLeftOutHalfASecondLater() {
+        // Rolled in, then left lying: what it did earlier doesn't count.
+        var tracker = ShotTracker()
+        _ = run(duration: 0.5, fps: 30, tracker: &tracker) { t in [self.ball(0.30 + 0.4 * t, 0.30)] }
+        XCTAssertEqual(tracker.ballsInPlay.count, 1)
+        _ = run(from: 0.5333, duration: 0.6, fps: 30, tracker: &tracker) { _ in [self.ball(0.50, 0.30)] }
+        XCTAssertEqual(tracker.ballsInPlay, [])
+    }
+
+    func test_ballsInPlay_emptyWhileAShotIsInFlight() {
+        var tracker = ShotTracker()
+        let events = run(duration: 0.5, tracker: &tracker) { t in [self.ball(0.5, self.arcY(t))] }
+        XCTAssertEqual(starts(events).count, 1)
+        XCTAssertTrue(tracker.isTrackingShot)
+        XCTAssertEqual(tracker.ballsInPlay, [])
+    }
 }
