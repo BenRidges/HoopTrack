@@ -14,15 +14,19 @@
 //   inFlight ──(comes back at the lens before reaching the rim)──▶ idle, no call
 //   inFlight ──(drops through rim height inside the rim)──▶ atRim
 //   inFlight ──(drops through rim height outside it)──▶ MISS
+//   inFlight ──(…or is lost, having never headed for the hoop)──▶ idle, no call
 //   atRim ──(falls out the bottom of the net / vanishes in it)──▶ MAKE
 //   atRim ──(pops back up)──▶ inFlight   (rim bounce — may still drop)
 //   atRim ──(leaves the rim sideways)──▶ MISS
 //   atRim ──(crossed further out than a ball in the ring can, falls past)──▶ MISS
+//   atRim ──(twice the size of a ball at the rim: far in front of it)──▶ idle, no call
 //   any  ──(timeout / lost)──▶ best guess, flagged low confidence
 //
 // From release on, a BallFilter (Kalman) predicts each frame's position and
-// decides which detection is the shot ball; boxes on things that stand
-// still (a ball rack, a ball on the floor) are never taken for it.
+// decides which detection is the shot ball. Boxes on things that stand
+// still (a ball rack, a mural, a ball on the floor) are never taken for it
+// (Tuning, "Things that stand still"); the same record tells CVPipeline
+// which balls are in play between shots.
 
 import Foundation
 #if canImport(CoreGraphics)

@@ -92,21 +92,25 @@ nonisolated enum HoopTrack {
         static let idleHoopTile = true
         /// Whether the idle tile is used when the phone is hot (detection on
         /// every other camera frame, `throttleAtThermalState`). Off: hot, the
-        /// full frame only, since the footage review found plain alternation
-        /// losing to the full frame at 15 fps. Measured on Ben's clip at 15 Hz
-        /// (footage-replay --hot), the guarded tile did not lose: 65–69 of
-        /// 100 shots against 60 (two frame phases); shot-sim's thermal-real
-        /// (30 Hz) was 0–0.9 points better without it. The hoop vote's crops
-        /// stay on when hot: without a tap they found 1–6 more shots there.
+        /// full frame only between shots, since the footage review found
+        /// plain alternation losing to the full frame at 15 fps. The guarded
+        /// tile did not lose there: on Ben's clip at 15 Hz (footage-replay
+        /// --hot, two frame phases) it called 65–69 of 100 shots against 60,
+        /// while shot-sim's thermal-real (30 Hz) was 0–0.9 points better
+        /// without it. The hoop vote's crops stay on when hot: without a tap
+        /// they found 1–6 more shots there.
         static let idleHoopTileWhenHot = false
         /// Shots below this confidence are flagged for review in the summary.
         static let lowConfidence: Double = 0.6
         /// While a shot is in flight, detect in a crop around the hoop and the
-        /// ball (DetectionRegion) instead of the letterboxed full frame.
+        /// ball (DetectionRegion) instead of the letterboxed full frame; and
+        /// on every other frame of a shot the hoop vote follows at another
+        /// hoop, around that hoop and its ball.
         /// Switch off here if boxes ever look misplaced with detection boxes on.
         static let focusDuringShots = true
         /// When the phone is this hot or hotter, detect on every other frame
-        /// (recording continues at full rate) before iOS throttles for us.
+        /// (recording continues at full rate) before iOS throttles for us,
+        /// and between shots in the full frame only (`idleHoopTileWhenHot`).
         static let throttleAtThermalState = 2   // ProcessInfo.ThermalState.serious
         /// For this long after an automatic call, tapping the other result
         /// changes that call instead of logging another shot. Long enough to
