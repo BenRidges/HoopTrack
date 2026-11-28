@@ -10,6 +10,7 @@
 //
 // The model:
 //   idle ──(any ball rising fast at/above rim height)──▶ inFlight
+//   idle ──(a ball first seen falling onto the hoop from above)──▶ inFlight
 //   inFlight ──(comes back at the lens before reaching the rim)──▶ idle, no call
 //   inFlight ──(drops through rim height inside the rim)──▶ atRim
 //   inFlight ──(drops through rim height outside it)──▶ MISS
@@ -36,6 +37,11 @@ nonisolated struct ShotTracker: Sendable {
         let time: Double
         /// Median apparent ball diameter just after release, in image-width units.
         let ballDiameter: Double
+        /// False for a shot first seen falling onto the hoop (see
+        /// `Tuning.lateStartAbove`): `box`, `time` and `ballDiameter` are
+        /// then where it was first seen falling, not where it left the
+        /// hands, so they say nothing about where it was shot from.
+        var seenRising = true
     }
 
     struct Outcome: Sendable, Equatable {
@@ -88,7 +94,28 @@ nonisolated struct ShotTracker: Sendable {
         /// Minimum upward speed to start a shot, rim diameters per second.
         var minRiseSpeed: Double = 2.0
         /// Minimum total rise of the run before it counts, rim diameters.
-        var minRise: Double = 1.5
+        /// From low behind the shooter a ball flying away rises little in
+        /// the image: perspective takes back much of what it climbs (on the
+        /// Nov 2026 gym clip a jump shot at the far hoop rose ~2 rim
+        /// diameters from the hands to the top of its arc), and a full frame
+        /// sees the small moving ball in only some frames, so the run that
+        /// is seen covers part of that. At 1.5, putbacks and far jump shots
+        /// seen rising 1.3–1.48 never started. Height, speed, size,
+        /// `minRiseBallDiameters` and `minRiseOutsideJump` still hold.
+        var minRise: Double = 1.0
+        /// …and at least this many of the ball's own apparent diameters
+        /// (at the end of the run). Rim diameters measure a rise at the rim's
+        /// depth; a ball nearer the lens rises further in the image for the
+        /// same climb, by as much as it looks bigger. In its own diameters
+        /// the rise is a real one, here ~0.36 m: a ball at half the rim's
+        /// distance that rises a rim diameter in the image has climbed only
+        /// a quarter of a metre (a toss or a lift, not a shot). At the rim's
+        /// depth a ball is half a rim wide, so there `minRise` is the
+        /// stricter of the two. In shot-sim (seed 1) it removed 9 phantoms
+        /// in the shot streams and 5 in the others, for 0.1% of shots, and
+        /// on the gym clip a pass at half the hoop's distance (1680.97)
+        /// called MISS 0.90.
+        var minRiseBallDiameters: Double = 1.5
         /// How far below the rim line the ball may be when the shot starts.
         var startBelowRimTolerance: Double = 0.75
         /// Half-width of the "through the rim" column as a fraction of rim width.
@@ -163,6 +190,34 @@ nonisolated struct ShotTracker: Sendable {
         /// behind. With the camera behind the hoop the shooter's ball
         /// starts smaller than at the rim's depth, so it doesn't apply.
         var towardLensMinSize: Double = 0.6
+
+        // Shot start from the fall (see `tryLateStart`). A full frame often
+        // misses the whole rise: from behind the shooter the ball shrinks
+        // as it flies away, to ~20 px in a 720p frame (10 px at the model's
+        // input), and on the Nov 2026 gym clip most shots that were never
+        // called were seen only as they came down onto the rim, slower near
+        // the top of the arc and against the board. Nothing but a shot puts
+        // a ball above a 3 m rim and drops it onto the hoop, apart from a
+        // bounce off the rim or board after one, or a lob passing in front.
+        /// The falling run has to have come from at least this far above
+        /// the rim line, rim diameters (~0.5 m above the ring): higher than
+        /// anyone holds a ball near the hoop.
+        var lateStartAbove: Double = 1.0
+        /// …and have dropped at least this much, rim diameters, still above
+        /// the rim line, falling at `minRiseSpeed` or faster.
+        var lateStartDrop: Double = 0.5
+        /// …within this many rim widths of the hoop's centre across the
+        /// image: the board's reach, as in `bounce`.
+        var lateStartReach: Double = 2.2
+        /// …no wider than this many rim widths (box's shorter side, median
+        /// over the run): a ball at the rim's depth is ~0.5 (0.43–0.55 on
+        /// the gym clip), and a lob passing in front of the hoop, nearer the
+        /// lens, looks bigger: without this, late starts on the rebounder's
+        /// lobs back took shot-sim rebounder-real from 11 phantoms to 25.
+        var lateStartMaxSize: Double = 0.7
+        /// …and at least this long after the last call: the ball just
+        /// called bounces off the rim or board and comes back down.
+        var lateStartAfterCall: Double = 1.5
 
         // The ball in flight (BallFilter: gravity and perspective from the
         // ball's apparent size). In rim diameters R, so it behaves the same
@@ -290,6 +345,8 @@ nonisolated struct ShotTracker: Sendable {
     private var candidates: [[Sample]] = []
     private var lastSeen: Double = -.infinity
     private var cooldownUntil: Double = -.infinity
+    /// When the last shot was called.
+    private var lastCall: Double = -.infinity
     private var reachedApex = false
     /// Follows the ball from release until the shot resolves: free flight
     /// under gravity, seen through the camera.
@@ -345,6 +402,7 @@ nonisolated struct ShotTracker: Sendable {
         candidates = []
         lastSeen = -.infinity
         cooldownUntil = -.infinity
+        lastCall = -.infinity
         reachedApex = false
         filter = nil
         looseFilter = nil
@@ -400,6 +458,12 @@ nonisolated struct ShotTracker: Sendable {
         case .idle:
             for track in candidates {
                 if let event = tryStart(track: track, rimLine: rimLine, rimUnitY: rimUnitY, time: time) {
+                    shotHoop = hoop
+                    return event
+                }
+            }
+            for track in candidates {
+                if let event = tryLateStart(track: track, hoop: hoop, rimLine: rimLine, rimUnitY: rimUnitY, time: time) {
                     shotHoop = hoop
                     return event
                 }
@@ -583,6 +647,12 @@ nonisolated struct ShotTracker: Sendable {
         let speed = upwardSpeed(at: run.count - 1, in: run) / rimUnitY
         let nearRimHeight = latest.y >= rimLine - tuning.startBelowRimTolerance * rimUnitY
         guard rise >= tuning.minRise, speed >= tuning.minRiseSpeed, nearRimHeight else { return nil }
+        // Nearer the lens than the rim, the same climb rises further in the
+        // image: in the ball's own diameters it's a real distance. Its size
+        // at the end of the run: a ball flying away from a low camera rises
+        // less in the image than it climbs, so this errs towards a start.
+        let ballSize = Self.median(run.suffix(3).map { diameter(of: $0.box) })
+        guard ballSize > 0, (latest.y - run[0].y) / ballSize >= tuning.minRiseBallDiameters else { return nil }
 
         // The rise has to come from a ball moving, not from one link
         // between two things: outside its biggest step the run still rises.
@@ -615,14 +685,56 @@ nonisolated struct ShotTracker: Sendable {
         let release = Release(box: run[releaseIndex].box,
                               time: run[releaseIndex].time,
                               ballDiameter: Self.median(afterRelease))
+        return begin(release, track: track, run: run, flight: run[releaseIndex...], pastApex: false,
+                     rimUnitY: rimUnitY, time: time)
+    }
+
+    /// Between shots: a ball first seen falling onto the hoop from well
+    /// above the rim, about the rim's size (at its depth), a while after the
+    /// last call (see Tuning, "Shot start from the fall"). The shot starts
+    /// past its apex and is judged at the rim as any other.
+    private mutating func tryLateStart(track: [Sample], hoop: CGRect, rimLine: Double, rimUnitY: Double,
+                                       time: Double) -> Event? {
+        guard time >= cooldownUntil, time - lastCall >= tuning.lateStartAfterCall,
+              let latest = track.last, latest.time == time, latest.y > rimLine else { return nil }
+
+        // Walk back through the current falling run.
+        var runStart = track.count - 1
+        while runStart > 0 {
+            let a = track[runStart - 1], b = track[runStart]
+            if b.y > a.y + 0.05 * rimUnitY || b.time - a.time > 0.25 { break }
+            runStart -= 1
+        }
+        let run = Array(track[runStart...])
+        guard run.count >= 4 else { return nil }
+
+        let top = run.map(\.y).max() ?? latest.y
+        let fallSpeed = -upwardSpeed(at: run.count - 1, in: run) / rimUnitY
+        guard top >= rimLine + tuning.lateStartAbove * rimUnitY,
+              (top - latest.y) / rimUnitY >= tuning.lateStartDrop,
+              fallSpeed >= tuning.minRiseSpeed,
+              abs(latest.x - Double(hoop.midX)) <= tuning.lateStartReach * Double(hoop.width) else { return nil }
+        let sizes = run.map { min(Double($0.box.width), Double($0.box.height) / aspect) }
+        guard Self.median(sizes) <= tuning.lateStartMaxSize * Double(hoop.width) else { return nil }
+
+        let release = Release(box: run[0].box, time: run[0].time,
+                              ballDiameter: Self.median(Array(sizes.prefix(5))), seenRising: false)
+        return begin(release, track: track, run: run, flight: run[...], pastApex: true,
+                     rimUnitY: rimUnitY, time: time)
+    }
+
+    /// Starts following `track` as the shot ball: `run` is the stretch of
+    /// it that started the shot, `flight` the part of that in free flight.
+    private mutating func begin(_ release: Release, track: [Sample], run: [Sample], flight: ArraySlice<Sample>,
+                                pastApex: Bool, rimUnitY: Double, time: Double) -> Event {
         phase = .inFlight(release)
-        reachedApex = false
+        reachedApex = pastApex
         history = track
         candidates = []
         lastSeen = time
         startDiameter = Self.median(run.suffix(3).map { diameter(of: $0.box) })
         reachedRim = false
-        (filter, looseFilter) = makeFilters(following: run[releaseIndex...], rimUnitY: rimUnitY)
+        (filter, looseFilter) = makeFilters(following: flight, rimUnitY: rimUnitY)
         shotStart = time
         return .started(release)
     }
@@ -982,6 +1094,7 @@ nonisolated struct ShotTracker: Sendable {
         // lost-ball call it has been gone 0.9 s already, and a cooldown
         // from the call swallowed a real shot released meanwhile.
         cooldownUntil = min(time, lastSeen) + tuning.cooldown
+        lastCall = time
         let seen = lastSeen
         history.removeAll()
         candidates.removeAll()
