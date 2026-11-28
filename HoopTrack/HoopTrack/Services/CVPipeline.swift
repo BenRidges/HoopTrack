@@ -273,8 +273,8 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
 
         // Check the temperature about once a second; when hot, detect on
         // alternate frames. The tracker works from timestamps, so it copes.
-        // Between shots those frames are then all full frames (focusRegion;
-        // AppPipeline.isHot mirrors this).
+        // The regions are chosen as when cool (focusRegion,
+        // HoopTrack.CV.idleHoopTileWhenHot; AppPipeline.isHot mirrors this).
         frameIndex &+= 1
         if frameIndex % 60 == 0 {
             isHot = ProcessInfo.processInfo.thermalState.rawValue >= HoopTrack.CV.throttleAtThermalState

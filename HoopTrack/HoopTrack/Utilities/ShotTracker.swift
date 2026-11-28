@@ -1272,24 +1272,31 @@ nonisolated struct ShotTracker: Sendable {
         // could then never become still). Spots forming last `stillGap`
         // after their last sighting, so a moving ball leaves ~one per
         // frame for that long; confirmed spots last `stillMemory`, so a
-        // ball carried slowly leaves several a second for 30 s. Within a
-        // kind, the latest sightings stay (in their order).
+        // ball carried slowly leaves several a second for 30 s. Fixtures
+        // and spots forming keep their latest sightings. Confirmed spots
+        // keep, first, those seen in the last `stillGap` (one confirmed a
+        // moment ago must not be crowded out the frame it's confirmed), then
+        // those seen most (scenery seen only in the shot crop, once a shot,
+        // outlives the trail of a ball carried slowly), then the latest.
+        // The spots kept stay in their order.
         let cap = Self.stillSpotCap
         guard stillSpots.count > min(cap.fixture, cap.confirmed, cap.forming) else { return }
-        func trim(_ isKind: (StillSpot) -> Bool, to limit: Int) {
-            let lasts = stillSpots.filter(isKind).map(\.last).sorted(by: >)
-            guard lasts.count > limit else { return }
-            let cutoff = lasts[limit - 1]
-            var ties = limit - lasts.prefix { $0 > cutoff }.count
-            stillSpots.removeAll { spot in
-                guard isKind(spot), spot.last <= cutoff else { return false }
-                guard spot.last == cutoff, ties > 0 else { return true }
-                ties -= 1
-                return false
+        func trim(_ isKind: (StillSpot) -> Bool, to limit: Int,
+                  rank: (StillSpot) -> (Int, Int, Double) = { (0, 0, $0.last) }) {
+            let ofKind = stillSpots.indices.filter { isKind(stillSpots[$0]) }
+            guard ofKind.count > limit else { return }
+            // Best first; on a tie, the earlier in the store.
+            let ranked = ofKind.sorted { a, b in
+                let ra = rank(stillSpots[a]), rb = rank(stillSpots[b])
+                return ra != rb ? ra > rb : a < b
             }
+            let dropped = Set(ranked.dropFirst(limit))
+            stillSpots = stillSpots.indices.filter { !dropped.contains($0) }.map { stillSpots[$0] }
         }
         trim({ $0.isFixture }, to: cap.fixture)
-        trim({ !$0.isFixture && confirmed($0) }, to: cap.confirmed)
+        trim({ !$0.isFixture && confirmed($0) }, to: cap.confirmed) {
+            (time - $0.last <= tuning.stillGap ? 1 : 0, $0.sightings, $0.last)
+        }
         trim({ !$0.isFixture && !confirmed($0) }, to: cap.forming)
     }
 

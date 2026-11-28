@@ -216,6 +216,37 @@ final class ShotTrackerPhantomTests: XCTestCase {
         XCTAssertEqual(outcomes(run(&tracker, duration: 17.0, balls: scene)).map(\.result), [.make])
     }
 
+    func test_sceneryOnlySeenInAShot_outlivesABallCarriedSlowly() {
+        // A painted ball seen only during a shot (in the shot crop: 48
+        // sightings, never a fixture), then a ball carried slowly in rows
+        // for 24 s (1.8 diameters a second: ~7 places a second that each
+        // look still), then a shot that goes unseen just after its start as
+        // the painted ball comes back into view. The carried ball's places
+        // must not push the painted ball out of the store before its 30 s:
+        // forgotten, it is a new box at the moment the loose filter looks
+        // for the shot ball, and is taken for the shot dropping beside the
+        // rim.
+        let painted = ball(0.30, 0.62, size: 0.02)
+        func y(_ s: Double) -> Double { 0.5 + 1.6 * s - 1.3333 * s * s }
+        let rowFrames = Int(16.0 * fps)
+        let scene: (Double) -> [CGRect] = { t in
+            let k = Int((t * self.fps).rounded())
+            func at(_ start: Double) -> Double { Double(k - Int(start * self.fps)) / self.fps }
+            let s1 = at(1), s2 = at(29)
+            if s1 >= 0 && s1 <= 1.6 { return [self.ball(0.5, y(s1)), painted] }
+            let carry = k - Int(4 * self.fps)
+            if carry >= 0 && carry < Int(24 * self.fps) {
+                let u = Double(carry % rowFrames) / self.fps
+                return [self.ball(0.05 + 0.054 * u, 0.15 + 0.10 * Double(carry / rowFrames))]
+            }
+            guard s2 >= 0 else { return [] }
+            let shot = s2 <= 0.3 || (s2 >= 0.6 && s2 <= 1.6) ? [self.ball(0.5, y(s2))] : []
+            return shot + (s2 >= 0.4 ? [painted] : [])
+        }
+        var tracker = ShotTracker()
+        XCTAssertEqual(outcomes(run(&tracker, duration: 31.0, balls: scene)).map(\.result), [.make, .make])
+    }
+
     func test_aNewFixture_isLearned_withManySpotsRemembered() {
         // 60 places each seen still for a moment (remembered 30 s), then a
         // painted ball: a fixture after its 2 s, as with nothing before.
