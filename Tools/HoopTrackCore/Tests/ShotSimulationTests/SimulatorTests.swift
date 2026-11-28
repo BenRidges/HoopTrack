@@ -85,4 +85,43 @@ final class SimulatorTests: XCTestCase {
         let run = Simulator.run(scenario("thermal-real"), shots: 2, seed: 1)
         XCTAssertEqual(run.entries[1].timestampSec - run.entries[0].timestampSec, 2.0 / 60, accuracy: 1e-9)
     }
+
+    func test_hot_betweenShots_detectsInTheFullFrameOnly() {
+        // The hoop held (a strong box, past the provisional second), no ball
+        // anywhere: the hoop's tile on every other frame, as CVPipeline does,
+        // but never while the phone is hot (HoopTrack.CV.idleHoopTileWhenHot).
+        let rim = CGRect(x: 0.47, y: 0.60, width: 0.06, height: 0.08)
+        let hoop = Detection(box: Box(rim), confidence: 0.9, source: .ball(-1))
+        func regions(hot: Bool) -> [CGRect?] {
+            var pipeline = AppPipeline(idleRegion: .guarded)
+            pipeline.isHot = hot
+            var out: [CGRect?] = []
+            for k in 0..<120 {
+                let region = pipeline.region()
+                _ = pipeline.process(time: Double(k) / 30, scene: SceneDetections(balls: [], baskets: [hoop], views: []),
+                                     region: region, luma: { _ in nil })
+                if k >= 60 { out.append(region) }
+            }
+            return out
+        }
+        let tile = DetectionRegion.hoopTile(hoop: rim, frameWidth: 1280, frameHeight: 720)
+        XCTAssertNotNil(tile)
+        let cool = regions(hot: false)
+        XCTAssertEqual(cool.filter { $0 == tile }.count, 30)
+        XCTAssertEqual(cool.filter { $0 == nil }.count, 30)
+        XCTAssertEqual(regions(hot: true).compactMap { $0 }, [])
+    }
+
+    func test_thermal_logsWhatTheFullFramePolicyLogs() {
+        // A thermal scenario sets AppPipeline.isHot, so between shots the
+        // app's policy is the full frame: the run is the one --idle full
+        // makes (the in-flight crops, the search tiles and the hoop vote's
+        // crops stay). Cool, the hoop's tile makes a difference.
+        let hot = Simulator.run(scenario("thermal-real"), shots: 4, seed: 3)
+        let hotFull = Simulator.run(scenario("thermal-real"), shots: 4, seed: 3, idleRegion: .full)
+        XCTAssertEqual(hot.entries, hotFull.entries)
+        let cool = Simulator.run(scenario("mixed-real"), shots: 4, seed: 3)
+        let coolFull = Simulator.run(scenario("mixed-real"), shots: 4, seed: 3, idleRegion: .full)
+        XCTAssertNotEqual(cool.entries, coolFull.entries)
+    }
 }

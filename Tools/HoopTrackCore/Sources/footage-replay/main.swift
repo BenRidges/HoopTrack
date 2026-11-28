@@ -17,7 +17,7 @@
 //                            [--segment NAME ...] [--old-app] [--no-tiles] [--no-weak]
 //                            [--no-provisional] [--no-crop] [--idle guarded|full|hoop-tile|alternate|cycle]
 //                            [--tap SEGMENT=x,y ...] [--no-vote] [--no-vote-crop]
-//                            [--vote-lead N] [--vote-confirm N] [--vote-log]
+//                            [--vote-lead N] [--vote-confirm N] [--vote-log] [--hot] [--hot-tiles]
 //
 // VIEWS.jsonl: one line per frame, in time order:
 //   {"t": seconds, "s": "segment", "f": [[cls, conf, x, y, w, h], ...], "t0": [...], ...}
@@ -43,6 +43,9 @@
 // HoopTrack.CV.hoopVoteLead / hoopConfirmShots, and --vote-log writes
 // OUT_DIR/votes.csv, every call each of the vote's trackers made. Changes of
 // the hoop held, and the vote's counts, are printed as they happen.
+//
+// --hot runs it as on a hot phone (CVPipeline.isHot): every other frame is
+// dropped before detection, and the region is chosen as the app does when hot.
 
 import Foundation
 @testable import HoopTrack
@@ -83,6 +86,10 @@ let voteConfirm = option("--vote-confirm").flatMap(Int.init) ?? HoopTrack.CV.hoo
 let voteLog = flag("--vote-log")
 /// --no-vote-crop: the vote's shots at other hoops get no crop.
 let noVoteCrop = flag("--no-vote-crop")
+/// --hot: CVPipeline's load shedding when the phone is hot. --hot-tiles: with
+/// the idle tile kept on when hot (HoopTrack.CV.idleHoopTileWhenHot).
+let hot = flag("--hot")
+let hotTiles = flag("--hot-tiles")
 var voteCSV = "segment,t,hoop_x,hoop_y,hoop_w,result,confidence,rim_arrival,rim_offset,came_down,release_t,release_x,release_y,release_d,last_seen,rel_dx,rel_dy,apex_dx,apex_dy,last_dx,last_dy,n,rim_ball\n"
 let idleRegion = option("--idle").flatMap(IdleRegion.init(rawValue:)) ?? .app
 /// --tap SEGMENT=x,y: the player taps the other-hoop bracket at this point
@@ -185,7 +192,8 @@ func makePipeline() -> AppPipeline {
                                     searchSec: noProvisional ? 0 : HoopTrack.CV.hoopSearchSec,
                                     shotVote: !noVote, voteLead: voteLead, confirmShots: voteConfirm)
     return AppPipeline(frameWidth: frameWidth, frameHeight: frameHeight, smoother: smoother,
-                       tiledSearch: !noTiles, idleRegion: idleRegion, voteCrop: !noVoteCrop)
+                       tiledSearch: !noTiles, idleRegion: idleRegion, voteCrop: !noVoteCrop,
+                       idleTileWhenHot: hotTiles || HoopTrack.CV.idleHoopTileWhenHot)
 }
 
 // MARK: - Run
@@ -225,12 +233,17 @@ for name in order {
     var heldBefore: CGRect?
     var lastVoteTotal = 0, lastConfirmed = false
     var mirrors: [(rect: CGRect, tracker: ShotTracker, path: [(Double, CGRect)])] = []
+    pipeline.isHot = hot
+    var frameIndex = 0          // CVPipeline.frameIndex
     for frame in seg {
         if let point = tap, let target = pipeline.otherHoops.first(where: { $0.insetBy(dx: -0.01, dy: -0.01).contains(point) }) {
             pipeline.preferHoop(target)
             print("\(name): tapped the hoop at \(fmt(target.midX, 3)),\(fmt(target.midY, 3)) at \(fmt(frame.t, 2)) s")
             tap = nil
         }
+        // CVPipeline: when hot, every other camera frame is skipped.
+        frameIndex += 1
+        if hot && frameIndex % 2 == 1 { continue }
         let region = pipeline.region()
         let (list, view) = boxes(for: region, in: frame)
         viewCounts[view, default: 0] += 1

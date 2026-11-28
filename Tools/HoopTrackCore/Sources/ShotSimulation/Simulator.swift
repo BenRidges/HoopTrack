@@ -61,6 +61,9 @@ enum Simulator {
                     voteCrop: Bool = true) -> SimulationRun {
         var run = SimulationRun(scenario: scenario, seed: seed)
         var pipeline = AppPipeline(idleRegion: idleRegion, voteCrop: voteCrop)
+        // A hot phone: the frames are dropped below, as CVPipeline drops
+        // them; the pipeline chooses its regions for the frames left.
+        pipeline.isHot = scenario.thermal
         var lumaRng = SimRNG.stream(seed, "\(scenario.name)/luma")
         var dropRng = SimRNG.stream(seed, "\(scenario.name)/drops")
         let duration = Double(shots) * scenario.secondsPerShot

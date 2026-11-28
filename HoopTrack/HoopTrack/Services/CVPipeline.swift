@@ -273,6 +273,8 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
 
         // Check the temperature about once a second; when hot, detect on
         // alternate frames. The tracker works from timestamps, so it copes.
+        // Between shots those frames are then all full frames (focusRegion;
+        // AppPipeline.isHot mirrors this).
         frameIndex &+= 1
         if frameIndex % 60 == 0 {
             isHot = ProcessInfo.processInfo.thermalState.rawValue >= HoopTrack.CV.throttleAtThermalState
@@ -387,16 +389,16 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
     /// extra pixels. Between shots with the hoop held, every other frame is
     /// the tile holding the hoop while every ball in play is well inside it
     /// (DetectionRegion.idleTile), unless the vote is following a shot (the
-    /// frames between its crops are full frames). Otherwise nil (full
-    /// frame), so a new release anywhere is still seen. AppPipeline.region
-    /// mirrors this.
+    /// frames between its crops are full frames) or the phone is hot
+    /// (HoopTrack.CV.idleHoopTileWhenHot). Otherwise nil (full frame), so a
+    /// new release anywhere is still seen. AppPipeline.region mirrors this.
     private func focusRegion(for buffer: CMSampleBuffer) -> CGRect? {
         guard let pixels = CMSampleBufferGetImageBuffer(buffer) else { return nil }
         let width = Double(CVPixelBufferGetWidth(pixels)), height = Double(CVPixelBufferGetHeight(pixels))
         if HoopTrack.CV.focusDuringShots, let ball = tracker.shotBallBox, let hoop = calibration.state.hoopRect {
             return DetectionRegion.around(hoop: hoop, ball: ball, frameWidth: width, frameHeight: height)
         }
-        // A shot the hoop vote follows at another hoop.
+        // A shot the hoop vote follows at another hoop (also when hot).
         let voteShot = HoopTrack.CV.focusDuringShots ? calibration.voteShot : nil
         if let shot = voteShot {
             voteIndex &+= 1
@@ -409,7 +411,7 @@ nonisolated final class CVPipeline: ShotPipelineControl, @unchecked Sendable {
             searchIndex &+= 1
             return DetectionRegion.searchTile(frame: searchIndex, frameWidth: width, frameHeight: height)
         }
-        guard HoopTrack.CV.idleHoopTile, voteShot == nil,
+        guard HoopTrack.CV.idleHoopTile, !isHot || HoopTrack.CV.idleHoopTileWhenHot, voteShot == nil,
               !calibration.isSearching, !tracker.isTrackingShot,
               let hoop = calibration.state.hoopRect else { return nil }
         idleIndex &+= 1

@@ -61,6 +61,15 @@ struct AppPipeline {
     /// CVPipeline.idleIndex and inPlay.
     private var idleIndex = 0
     private var inPlay = BallsInPlay()
+    /// CVPipeline.isHot: the phone is hot, so the app detects on every other
+    /// camera frame only. The caller drops those frames (as CVPipeline does,
+    /// before choosing the region; Simulator for a thermal scenario,
+    /// footage-replay --hot); this only changes the region chosen on the
+    /// frames that remain: `.guarded` uses the full frame between shots.
+    var isHot = false
+    /// HoopTrack.CV.idleHoopTileWhenHot, switchable to compare
+    /// (footage-replay --hot-tiles).
+    let idleTileWhenHot: Bool
     /// A pick to log on the next frame (CVPipeline.logHoopPick).
     private var pendingPick: CGRect?
     private var lastTime: Double?
@@ -71,7 +80,8 @@ struct AppPipeline {
          smoother: HoopRectSmoother = HoopRectSmoother(),
          tiledSearch: Bool = HoopTrack.CV.tiledHoopSearch,
          focusDuringShots: Bool = HoopTrack.CV.focusDuringShots,
-         idleRegion: IdleRegion = .app, voteCrop: Bool = true) {
+         idleRegion: IdleRegion = .app, voteCrop: Bool = true,
+         idleTileWhenHot: Bool = HoopTrack.CV.idleHoopTileWhenHot) {
         tracker = ShotTracker(aspect: aspect)
         self.frameWidth = frameWidth
         self.frameHeight = frameHeight
@@ -80,6 +90,7 @@ struct AppPipeline {
         self.focusDuringShots = focusDuringShots
         self.idleRegion = idleRegion
         self.voteCrop = voteCrop
+        self.idleTileWhenHot = idleTileWhenHot
     }
 
     /// The hoop as CourtCalibrationService reports it (last-known while lost).
@@ -107,7 +118,7 @@ struct AppPipeline {
         if focusDuringShots, let ball = tracker.shotBallBox, let hoop = calibratedHoop {
             return DetectionRegion.around(hoop: hoop, ball: ball, frameWidth: frameWidth, frameHeight: frameHeight)
         }
-        // A shot the hoop vote follows at another hoop.
+        // A shot the hoop vote follows at another hoop (also when hot).
         let voteShot = focusDuringShots && voteCrop ? smoother.voteShot : nil
         if let shot = voteShot {
             voteIndex &+= 1
@@ -123,8 +134,9 @@ struct AppPipeline {
         guard let hoop = calibratedHoop else { return nil }
         if idleRegion == .guarded {
             // As CVPipeline: only with the hoop held, never mid-shot, not on
-            // the frames between the vote's crops.
-            guard voteShot == nil, !smoother.isSearching, !tracker.isTrackingShot else { return nil }
+            // the frames between the vote's crops, and not when hot.
+            guard !isHot || idleTileWhenHot, voteShot == nil,
+                  !smoother.isSearching, !tracker.isTrackingShot else { return nil }
             idleIndex &+= 1
             return DetectionRegion.idleTile(frame: idleIndex, hoop: hoop, balls: inPlay.balls,
                                             frameWidth: frameWidth, frameHeight: frameHeight)
